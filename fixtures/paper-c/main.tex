@@ -1,0 +1,76 @@
+\documentclass[5p,times]{elsarticle}
+\usepackage{amsmath,amssymb}
+\usepackage{algorithm,algpseudocode}
+\usepackage{graphicx}
+\journal{Automatica}
+\newtheorem{theorem}{Theorem}
+\bibliographystyle{elsarticle-num}
+
+\begin{document}
+\begin{frontmatter}
+\title{Active Excitation for Information Recovery in Adaptive Control}
+\author[inst1]{Alice Zhang}
+\author[inst2]{Bob Li}
+\affiliation[inst1]{organization={School of Automation, Beijing Jiaotong University},city={Beijing},country={China}}
+\affiliation[inst2]{organization={Department of Control Science},city={Shanghai},country={China}}
+\begin{abstract}
+Insufficient excitation prevents parameter convergence in adaptive control. This paper
+proposes an active excitation scheme that restores full rank of the history Gram matrix.
+Simulations confirm the predicted convergence bound.
+\end{abstract}
+\begin{keyword}
+adaptive control \sep active excitation \sep rank deficiency
+\end{keyword}
+\end{frontmatter}
+
+\section{Introduction}\label{sec:intro}
+Adaptive controllers rely on task excitation to learn unknown parameters
+\cite{refa,refb}. A lack of excitation leaves some parameter directions unidentified.
+
+Persistent excitation and interval excitation guarantee convergence, but they are not
+met by every task \cite{refc}.
+
+This paper proposes an active excitation scheme. Section~\ref{sec:method} presents the
+procedure and Section~\ref{sec:external} discusses an external result.
+
+\section{Method}\label{sec:method}
+The history Gram matrix accumulates regressors $\Omega_i$ and satisfies
+\begin{equation}\label{eq:gram}
+  G_H = \sum_i \Omega_i^\top \Omega_i .
+\end{equation}
+
+Algorithm~\ref{alg:recover} summarizes the recovery procedure; the auxiliary result is
+\eqref{eq:auxonly}.
+
+\begin{algorithm}[!t]
+\caption{Active information recovery}\label{alg:recover}
+\begin{algorithmic}[1]
+\Require initial state $x_e$ and thresholds
+\Ensure excitation input $u$
+\State Initialize $G_H=0$
+\While{$G_H\not\succeq\eta I$}
+\If{a candidate exists}
+\State Select the lowest-energy input \Comment{tie-break below}
+\Else
+\State Set $u_a=0$
+\EndIf
+\EndWhile
+\State Apply $u=u_n(x,t,\hat\theta)$
+\end{algorithmic}
+\end{algorithm}
+
+\section{Simulation}\label{sec:sim}
+\begin{figure}[t]
+\centering
+\includegraphics[width=8.4cm]{figures/curve.pdf}
+\caption{Tracking error of the proposed scheme.}\label{fig:curve}
+\end{figure}
+
+The tracking error is shown in Fig.~\ref{fig:curve}. The auxiliary citation
+\cite{AuxOnlyKey} is resolved from the compiled bibliography.
+
+\section{Conclusion}\label{sec:conclusion}
+The proposed scheme recovers the missing information in finite time.
+
+\bibliography{refs}
+\end{document}

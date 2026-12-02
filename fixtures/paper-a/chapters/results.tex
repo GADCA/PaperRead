@@ -1,0 +1,34 @@
+\subsection{Numerical Setup}\label{subsec:setup}
+The controller is discretized at $400$ Hz and simulated for $30$ s. Wind gusts enter
+through $d(t)$ as described in Assumption~\ref{ass:bounded}. The initial position error is
+$\norm{e(0)}=0.5$ m, and the observer gain follows from \eqref{eq:obs}.
+
+The simulation workflow consists of three steps.
+\begin{enumerate}
+  \item Build the reference trajectory.
+  \item Run the observer-based controller.
+  \item Compare the result with the PD baseline.
+\end{enumerate}
+
+\subsection{Tracking Performance}\label{subsec:perf}
+Figure~\ref{fig:step} shows the position error norm over time. The error settles below
+$0.02$ m within $2.3$ s, which is consistent with Theorem~\ref{thm:main}.
+Table~\ref{tab:params} summarizes the parameters used in the simulation. Compared with a
+baseline PD controller, the proposed law reduces the steady-state error by $62\%$
+\cite{smith2023}; see also \autoref{fig:step} for the transient response.
+
+\begin{figure}[tbp]
+  \centering
+  \includegraphics[width=.85\textwidth]{step_response}
+  \caption{Position error norm under the observer-based controller (solid) and a PD
+  baseline (dashed).}\label{fig:step}
+\end{figure}
+
+\paragraph{Robustness.} When the mass is perturbed by $20\%$, the error norm still
+converges to a neighborhood of the origin. This robustness is expected because the
+disturbance observer absorbs slow model errors.
+
+An unnumbered display is included for completeness:
+\[
+  \lim_{t\to\infty} \norm{e(t)} \le \frac{c}{\lambda}.
+\]

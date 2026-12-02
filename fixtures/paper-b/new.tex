@@ -1,0 +1,99 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\newcommand{\R}{\mathbb{R}}
+\newtheorem{theorem}{Theorem}
+
+\title{Tube-Based Model Predictive Control for Constrained Nonlinear Systems}
+\author{A. Researcher \and B. Engineer}
+\date{March 2024}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This paper presents a tube-based model predictive control scheme for constrained nonlinear systems subject to bounded disturbances. The proposed controller guarantees recursive feasibility and input-to-state stability. Simulation results on a two-link manipulator and a robotic arm verify the theoretical claims and show improved constraint satisfaction.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+Model predictive control (MPC) has become the standard approach for constrained control problems. The nominal MPC formulation ignores disturbances, which may cause constraint violations in practice. Robust MPC variants address this issue at the cost of additional computational complexity and conservative behavior. Tubes are a popular tool for robust design. In this work we extend the tube-based framework to a class of nonlinear systems with Lipschitz dynamics.
+
+A new paragraph summarizes the notation used throughout the paper and defines the class of admissible disturbances considered in this work.
+
+\section{Related Work}
+\label{sec:related}
+Tube-based MPC was originally proposed for linear systems. Recent work extends the approach to nonlinear dynamics using local linearization. Our work differs in the construction of the terminal ingredients.
+
+\section{Problem Formulation}
+\label{sec:problem}
+Consider the discrete-time nonlinear system
+\begin{equation}
+\label{eq:system}
+x_{k+1} = f(x_k) + g(x_k) u_k + w_k,
+\end{equation}
+where $x_k \in \R^{n}$ is the state, $u_k \in \mathbb{U}$ is the control input and $w_k \in \mathbb{W}$ is a bounded disturbance. The constraint set is given by
+\begin{align}
+\label{eq:constraints}
+x_k &\in \mathbb{X}, \\
+u_k &\in \mathbb{U}, \quad k \geq 0.
+\end{align}
+We assume that the nonlinearity $f$ is Lipschitz continuous. Moreover, the disturbance set $\mathbb{W}$ is assumed to be compact and convex. The control objective is to regulate the state to the origin while satisfying the constraints for all admissible disturbances.
+
+\section{Controller Design}
+\label{sec:design}
+The proposed controller consists of a nominal MPC and an ancillary feedback law. The nominal trajectory is computed by solving a finite-horizon optimal control problem. The ancillary controller keeps the real trajectory inside a robust positively invariant tube around the nominal one. The tube cross-section is computed offline from the disturbance bounds.
+
+\begin{equation}
+\label{eq:cost}
+J_N(x,u) = \sum_{i=0}^{N-1} \ell(x_i,u_i) + V_f(x_N).
+\end{equation}
+
+\section{Stability Analysis}
+\label{sec:stability}
+\begin{theorem}
+\label{thm:stability}
+Suppose that the terminal cost $V_f$ is a Lyapunov function for the terminal set. Then the closed-loop system is input-to-state stable with respect to the disturbance $w_k$.
+\end{theorem}
+
+The proof follows from standard arguments; see \cite{mayne2014} and \cite{rawlings2017}. The key step is to show that the value function decreases along closed-loop trajectories. This requires a tight bound on the model mismatch, which is established in Lemma 1.\footnote{The detailed bound is derived in the appendix.}
+
+\section{Simulation Results}
+\label{sec:simulation}
+We apply the proposed scheme to a two-link manipulator model. The prediction horizon is $N=20$ and the sampling time is $0.01$~s. The disturbance is drawn uniformly from a box. The closed-loop trajectories remain inside the state constraints for all tested initial conditions. The trajectories are shown in Figure~\ref{fig:trajectories}.
+
+All computations are performed in Python on a standard laptop.
+
+\begin{figure}
+\centering
+TikZ figure placeholder omitted.
+\caption{Closed-loop trajectories of the two-link manipulator.}
+\label{fig:trajectories}
+\end{figure}
+
+\begin{table}
+\centering
+\caption{Measured computational times of the proposed tube-based controller.}
+\label{tab:times}
+\begin{tabular}{lcc}
+\toprule
+Solver & Mean time (ms) & Maximum time (ms) \\
+\midrule
+Nominal MPC & 12.4 & 15.1 \\
+Tube MPC & 18.7 & 22.3 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+This paper proposed a tube-based predictive controller for constrained nonlinear systems. Future work will consider output feedback and learning-based terminal ingredients.
+
+\begin{thebibliography}{9}
+\bibitem{mayne2014} D. Q. Mayne, ``Robust model predictive control,'' \emph{Automatica}, 2014.
+\bibitem{rawlings2017} J. B. Rawlings, ``Model predictive control,'' \emph{IEEE TAC}, 2017.
+\bibitem{chen2020} M. Chen, ``Learning-based tube MPC,'' \emph{Automatica}, 2020.
+\end{thebibliography}
+
+\end{document}

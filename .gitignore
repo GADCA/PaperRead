@@ -1,0 +1,20 @@
+# Local dev/test dependencies & temporary audit workspace
+node_modules/
+.tmp-audit/
+
+# Environment variables & local secrets
+.env
+.env.*
+
+# Runtime paper annotations / caches / backups (if accidentally created here)
+.paperread/
+
+# Machine-specific shortcuts & OS / editor artifacts
+*.lnk
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+*.tmp
+.vscode/
+.idea/

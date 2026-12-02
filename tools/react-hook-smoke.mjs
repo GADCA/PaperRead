@@ -1,0 +1,1039 @@
+/**
+ * Offline real-React render harness for the PaperRead client bundle.
+ *
+ * The interactive smoke harness (test-client-reader.mjs) uses a fake React, so it
+ * cannot catch hook-order violations. This harness mounts the REAL React 18 app
+ * in jsdom, transitions through the states that crash error #310 (landing → doc
+ * loaded → diff → selection → chat → focus/font changes) and fails on any
+ * "Rendered more hooks" / render-error report.
+ *
+ *   node tools/react-hook-smoke.mjs
+ *
+ * Requires the dev-only .tmp-audit/node_modules (react, react-dom, jsdom) — see
+ * README maintenance section.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { createRequire } from 'node:module';
+
+const require = createRequire(path.resolve(import.meta.dirname, '..', '.tmp-audit', 'package.json'));
+const React = require('react');
+const { JSDOM } = require('jsdom');
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const BUNDLE = path.join(ROOT, 'client.js');
+const source = fs.readFileSync(BUNDLE, 'utf8');
+
+const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+  url: 'http://127.0.0.1:57265/',
+  pretendToBeVisual: true,
+});
+const { window } = dom;
+const { document } = window;
+window.Range.prototype.getBoundingClientRect = function () {
+  return { left: 100, top: 100, right: 300, bottom: 120, width: 200, height: 20, x: 100, y: 100 };
+};
+window.Range.prototype.getClientRects = function () {
+  return [{ left: 100, top: 100, right: 300, bottom: 120, width: 200, height: 20 }];
+};
+
+/* react-dom reads these globals while it loads, so install them before the import. */
+globalThis.window = window;
+globalThis.document = document;
+for (const [key, value] of Object.entries({
+  navigator: window.navigator,
+  HTMLElement: window.HTMLElement,
+  Element: window.Element,
+  Node: window.Node,
+  Text: window.Text,
+  Event: window.Event,
+})) {
+  Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+}
+globalThis.getComputedStyle = window.getComputedStyle.bind(window);
+const ReactDOMClient = require('react-dom/client');
+
+const consoleErrors = [];
+const reports = [];
+function recordError(text) {
+  consoleErrors.push(String(text || ''));
+}
+
+class FakeObserver {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+}
+
+const fakeRoot = 'F:\\fake-paper';
+window.localStorage.setItem('paperread.lastProject', JSON.stringify(fakeRoot));
+const settings = {
+  model: 'deepseek-flash',
+  apiBase: 'https://api.deepseek.com',
+  concurrency: 3,
+  glossary: '',
+  defaultProject: '',
+  chatModel: 'deepseek-v4-pro',
+  hasApiKey: true,
+  hasStoredApiKey: false,
+  keySource: 'env',
+};
+
+function inline(text) {
+  return [{ k: 'text', v: text }];
+}
+function sentence(i, text) {
+  return { i, text, r0: i, r1: i };
+}
+function paragraph(id, text, sectionId, line) {
+  const runs = text.split(/(?<=\.)\s+/).filter(Boolean).map((part) => ({ k: 'text', v: part + (part.endsWith('.') ? '' : '.') }));
+  const sentences = runs.map((run, i) => ({ i, text: run.v, r0: i, r1: i }));
+  return { t: 'p', id, sectionId, file: 'main.tex', line, runs, sentences };
+}
+function makeDoc({ diff = false } = {}) {
+  const p1 = paragraph('p1', 'Adaptive controllers use task excitation to learn unknown parameters. This paper proposes an active excitation scheme.', 's1', 10);
+  const p2 = paragraph('p2', 'The disturbance observer estimates the lumped uncertainty in the plant.', 's2', 30);
+  const eq = {
+    t: 'eq', id: 'eq1', sectionId: 's2', file: 'main.tex', line: 35, env: 'equation', single: true,
+    items: [{ html: '<span class="katex">x = y</span>', tex: 'x=y', number: 1, numberText: '1', label: 'eq:one' }],
+  };
+  const fig = {
+    t: 'figure', id: 'fig1', sectionId: 's2', file: 'main.tex', line: 40, number: 1, numberText: '1', label: 'fig:one',
+    captionRuns: inline('Figure caption with $x$.'), captionSentences: [sentence(0, 'Figure caption with ⟦M0⟧.')],
+    images: [{ src: '/paperread/assets/project?root=x&path=figures/a.png', alt: 'a', converted: true }],
+  };
+  const bibBlock = {
+    t: 'bibliography', id: 'bib1', sectionId: 's2', file: 'main.tex', line: 50,
+    items: [
+      { key: 'soloperto2020', number: '4', runs: inline('Soloperto et al., 2020.') },
+      { key: 'parsi2023', number: '5', runs: inline('Parsi et al., 2023.') },
+    ],
+  };
+  const s1 = {
+    id: 's1', level: 1, number: '1', title: 'Introduction', titleRuns: inline('Introduction'), file: 'main.tex', line: 9,
+    blocks: [p1], children: [
+      { id: 's2', level: 2, number: '2.1', title: 'Problem Formulation', titleRuns: inline('Problem Formulation'), file: 'main.tex', line: 25, blocks: [p2, eq, fig, bibBlock], children: [] },
+    ],
+  };
+  const doc = {
+    v: 1, projectRoot: fakeRoot, relPath: 'main.tex', absPath: path.join(fakeRoot, 'main.tex'), hash: 'deadbeef',
+    class: 'article', usesChapter: false,
+    meta: {
+      title: inline('Test Paper on Adaptive Control'), author: inline('A. Author'),
+      authors: [{ name: inline('A. Author'), affiliationKeys: ['i1'], affiliations: [inline('Some University, Beijing, China')] }],
+      affiliations: [inline('Some University, Beijing, China')], journal: inline('Automatica'),
+      date: [], maketitle: true, abstract: { titleRuns: [], blocks: [paragraph('abs1', 'This is the abstract.', '__root', 5)] }, keywords: inline('adaptive control, excitation'),
+    },
+    rootBlocks: [], sections: [s1], labels: { 'eq:one': { kind: 'equation', number: '1', targetId: 'eq1' } }, bib: { items: bibBlock.items, extraNumbers: { lopez2021: '6' }, style: null },
+    stats: { blocks: 4, sentences: 4, equations: 1, sections: 2 }, warnings: [],
+  };
+  if (diff) {
+    p1.diffStatus = 'changed';
+    p1.sentences[0].diff = { status: 'mod', oldText: 'Adaptive controllers need excitation.', words: [{ op: 'del', text: 'need' }, { op: 'eq', text: ' ' }, { op: 'ins', text: 'use' }] };
+    p2.diffStatus = 'changed';
+    p2.sentences[0].diff = { status: 'add', oldText: '', words: [{ op: 'ins', text: 'The disturbance observer estimates...' }] };
+    s1.diff = { mod: 1, add: 0, del: 0, delSentences: [] };
+    s1.children[0].diff = { mod: 0, add: 1, del: 2, delSentences: [{ text: 'Removed sentence.', file: 'main.tex', line: 33 }] };
+    doc.diffSummary = { mod: 1, add: 1, del: 2, sections: { s1: { mod: 1, add: 0, del: 0 }, s2: { mod: 0, add: 1, del: 2 } } };
+  }
+  return doc;
+}
+
+const fakeDoc = makeDoc();
+const diffDoc = makeDoc({ diff: true });
+
+function jsonResponse(data) {
+  return {
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ ok: true, data }),
+    text: async () => JSON.stringify({ ok: true, data }),
+  };
+}
+
+const fetchCalls = [];
+async function mockFetch(url, init) {
+  let body = {};
+  try {
+    body = init && init.body ? JSON.parse(init.body) : {};
+  } catch {
+    body = {};
+  }
+  const method = body.method || '';
+  fetchCalls.push({ url, method, params: body.params || {} });
+  switch (method) {
+    case 'ping':
+      return jsonResponse({ ok: true, version: '0.1.0' });
+    case 'clientReport':
+      reports.push(body.params || {});
+      return jsonResponse({ ok: true });
+    case 'getSettings':
+      return jsonResponse(settings);
+    case 'getUsageStats':
+    case 'recordUsage': {
+      const todayKey = new Date().toISOString().slice(0, 10);
+      const todayHourly = new Array(24).fill(0);
+      todayHourly[9] = 1200;
+      todayHourly[21] = 2400;
+      const monthHourly = new Array(24).fill(0);
+      monthHourly[10] = 3600;
+      monthHourly[21] = 7200;
+      return jsonResponse({
+        todayKey,
+        today: { dateKey: todayKey, seconds: 4520, annotationsCreated: 5, patchesApplied: 3, manualEdits: 1, hourly: todayHourly },
+        month: { monthKey: todayKey.slice(0, 7), seconds: 14800, annotationsCreated: 18, patchesApplied: 12, manualEdits: 4, activeDays: 6, hourly: monthHourly },
+        all: { seconds: 54000, annotationsCreated: 42, patchesApplied: 31, manualEdits: 9, activeDays: 15, hourly: monthHourly },
+        activity: { activeDays: 15, currentStreak: 4, longestStreak: 7, days: { [todayKey]: { seconds: 4520, annotationsCreated: 5, patchesApplied: 3, manualEdits: 1 } } },
+      });
+    }
+    case 'chatConfig':
+      return jsonResponse({ models: [{ id: 'deepseek-v4-pro', label: 'DeepSeek V4 Pro' }], defaultModel: 'deepseek-v4-pro', hasApiKey: true, keySource: 'env' });
+    case 'openProject':
+      return jsonResponse({ root: fakeRoot, mainRelPath: 'main.tex', mainAbsPath: path.join(fakeRoot, 'main.tex'), texFiles: [{ rel: 'main.tex', abs: path.join(fakeRoot, 'main.tex'), size: 100, mtime: 0 }], git: { isRepo: false, root: null, branch: null, dirty: false }, warnings: [] });
+    case 'loadDocument':
+      return jsonResponse({ doc: body.params && body.params.mode === 'diff' ? diffDoc : fakeDoc, annotations: [] });
+    case 'translateStart':
+      return jsonResponse({ jobId: 'job-1', total: 0, cached: 0 });
+    case 'translatePoll':
+      return jsonResponse({ state: 'done', done: 0, total: 0, since: 0, results: [], errors: [] });
+    case 'translateSelection':
+      return jsonResponse({ zh: '【译】' + String((body.params && body.params.text) || ''), cached: false });
+    case 'lookupWord':
+      return jsonResponse({ word: String((body.params && body.params.word) || ''), phonetic: '/test/', partOfSpeech: 'n.', meanings: [{ pos: 'n.', zh: '测试释义' }], domainNote: '', cached: false });
+    case 'renderMath':
+      return jsonResponse({ items: (body.params && body.params.items ? body.params.items : []).map(() => ({ html: '<span class="katex">math</span>', ok: true })) });
+    case 'listAnnotations':
+      return jsonResponse({ annotations: [] });
+    case 'pollProjectUpdates':
+      return jsonResponse({ annotationsMtime: 0, annotationsSize: 0, texMtime: 0 });
+    case 'applyAnnotationPatch':
+      return jsonResponse({ appliedFile: 'main.tex', originalBackupPath: '.paperread/originals/main.tex', backupPath: '.paperread/backups/snap.tex' });
+    case 'locateAnnotationLatex':
+      // Simulate real async network latency so useEffect cleanup races are caught!
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return jsonResponse({ originalLatex: String((body.params && body.params.quote) || ''), matchedExact: true, file: 'main.tex', line: 10 });
+    case 'applyDirectManualEdit':
+      return jsonResponse({ appliedFile: 'main.tex', originalBackupPath: '.paperread/originals/main.tex', backupPath: '.paperread/backups/snap.tex' });
+    case 'revertAnnotationPatch':
+      return jsonResponse({ revertedFile: 'main.tex' });
+    case 'rejectAnnotationProposal':
+      return jsonResponse({});
+    case 'finalizeAnnotations':
+      return jsonResponse({ ok: true, blocked: false, archivedCount: 1, appliedCount: 1, rejectedCount: 0, archivePath: '.paperread/archive/round-test.json' });
+    default:
+      return jsonResponse({});
+  }
+}
+
+class FakeResizeObserver extends FakeObserver {}
+class FakeIntersectionObserver extends FakeObserver {}
+
+const sandbox = {
+  window,
+  document,
+  navigator: window.navigator,
+  localStorage: window.localStorage,
+  fetch: mockFetch,
+  console: {
+    log: (...args) => console.log(...args),
+    info: () => {},
+    warn: () => {},
+    error: (...args) => recordError(args.map((a) => (a && a.stack) || String(a)).join(' ')),
+  },
+  setTimeout,
+  clearTimeout,
+  setInterval,
+  clearInterval,
+  queueMicrotask,
+  requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 0),
+  cancelAnimationFrame: (id) => clearTimeout(id),
+  getComputedStyle: window.getComputedStyle.bind(window),
+  matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }),
+  ResizeObserver: FakeResizeObserver,
+  IntersectionObserver: FakeIntersectionObserver,
+  MutationObserver: window.MutationObserver,
+  Event: window.Event,
+  MouseEvent: window.MouseEvent,
+  KeyboardEvent: window.KeyboardEvent,
+  HTMLElement: window.HTMLElement,
+  Element: window.Element,
+  Node: window.Node,
+  Text: window.Text,
+  Blob: window.Blob,
+  URL: window.URL,
+  AbortController,
+  TextDecoder,
+  performance: window.performance,
+  location: window.location,
+  history: window.history,
+  Promise,
+};
+const context = vm.createContext(sandbox);
+window.__PAPERREAD_MANUAL_MOUNT__ = true;
+vm.runInContext(source, context, { filename: 'paperread-client.js' });
+if (!window.PaperReadApp || typeof window.PaperReadApp.create !== 'function') {
+  console.error('FAIL: standalone client bundle did not expose window.PaperReadApp');
+  process.exit(1);
+}
+const PR = window.PaperReadApp.create(React);
+const App = PR.RootApp || PR.LayoutApp;
+if (!App) {
+  console.error('FAIL: PR.RootApp was not registered');
+  process.exit(1);
+}
+const disposal = PR.mount(null, null);
+
+const container = document.getElementById('root');
+const reactRoot = ReactDOMClient.createRoot(container);
+const flush = async (ms = 60) => {
+  for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, ms));
+};
+
+const results = [];
+function check(name, ok, detail) {
+  results.push({ name, ok, detail });
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail !== undefined ? `  —  ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
+}
+function hookErrorsNow() {
+  return consoleErrors.filter((text) => /Rendered more hooks|Minified React error #310|Invalid hook call|React has detected a change in the order of Hooks|Cannot update a component .* while rendering/.test(text));
+}
+function renderErrorReports() {
+  return reports.filter((report) => report.kind === 'render-error' || report.kind === 'window-error' || report.kind === 'unhandled-rejection');
+}
+
+async function main() {
+  console.log('mounting real React app (landing) ...');
+  reactRoot.render(React.createElement(App));
+  await flush();
+  check('landing render: no hook-order error', hookErrorsNow().length === 0, hookErrorsNow().slice(0, 2));
+  check('landing render: main panel mounted', container.innerHTML.length > 50, `html ${container.innerHTML.length} chars`);
+  const landingStatsCard = container.querySelector('.prfx-stats-card');
+  const landingHeatmapCells = container.querySelectorAll('.prfx-hm-cell:not(.prfx-hm-empty)');
+  const hourlySvg = container.querySelector('.prfx-hourly-svg');
+  const hourlyCurvePath = container.querySelector('.prfx-hourly-stroke');
+  check(
+    '主页下方展示「统计」卡片、24 小时平滑曲线图与 365 天使用活动热力图',
+    !!landingStatsCard && /统计/.test(landingStatsCard.textContent || '') && !!hourlySvg && !!hourlyCurvePath && /21:00–22:00/.test(landingStatsCard.textContent || '') && landingHeatmapCells.length === 365,
+    `card=${!!landingStatsCard} curve=${!!hourlyCurvePath} cells=${landingHeatmapCells.length}`,
+  );
+  const lastCell = landingHeatmapCells[landingHeatmapCells.length - 1];
+  const hasNativeCellTitle = !!(lastCell && lastCell.hasAttribute('title'));
+  if (lastCell) {
+    lastCell.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  }
+  await flush(40);
+  const dayPop = container.querySelector('.prfx-stats-pop-day');
+  check(
+    '热力图悬停展示精致白色浮窗卡片（含日期与改论文时长，无原始浏览器 title）',
+    !hasNativeCellTitle && !!dayPop && /改论文时长/.test(dayPop.textContent || '') && /年\d+月\d+日/.test(dayPop.textContent || ''),
+    dayPop ? dayPop.textContent : 'missing',
+  );
+  const hit21 = container.querySelector('.prfx-hourly-hit[data-hour="21"]');
+  const hasSvgTitle = !!container.querySelector('.prfx-hourly-svg title');
+  if (hit21) {
+    hit21.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  }
+  await flush(40);
+  const hourPop = container.querySelector('.prfx-stats-pop-hourly');
+  check(
+    '24 小时曲线悬停展示统一风格浮窗卡片（无简陋 SVG title）',
+    !hasSvgTitle && !!hourPop && /21:00–22:00/.test(hourPop.textContent || '') && /时段时长/.test(hourPop.textContent || ''),
+    hourPop ? hourPop.textContent : 'missing',
+  );
+  const landingCardEl = container.querySelector('.pr-landing-card');
+  const greetingEl = container.querySelector('.pr-landing-greeting');
+  const embeddedStats = container.querySelector('.pr-landing-card .prfx-stats-card-embedded');
+  const recentCard = container.querySelector('.pr-recent-card');
+  const landingText = landingCardEl ? landingCardEl.textContent || '' : '';
+  check(
+    '封面精简改版：顶部仅保留图标+PaperRead、居中问候语、去掉四特色与 API 提示，统计融合进同一主卡片',
+    !!greetingEl &&
+      /今天我们一起写哪篇论文呢/.test(greetingEl.textContent || '') &&
+      !!embeddedStats &&
+      !!recentCard &&
+      !/打开你的论文工程/.test(landingText) &&
+      !container.querySelector('.pr-feature-grid') &&
+      !/需要在「设置」中配置/.test(landingText),
+    `greeting=${!!greetingEl} embedded=${!!embeddedStats} recentCard=${!!recentCard}`,
+  );
+  const guideBtn = container.querySelector('.pr-guide-btn');
+  if (guideBtn) guideBtn.click();
+  await flush(50);
+  const guideModal = container.querySelector('.pr-guide-body');
+  const guideSecs = container.querySelectorAll('.pr-guide-sec');
+  check(
+    '亮暗切换旁提供「使用说明」按钮，点击展开完整 6 章功能说明弹窗',
+    !!guideBtn && !!guideModal && guideSecs.length === 6 && /单句 \/ 整段批注/.test(guideModal.textContent || ''),
+    `sections=${guideSecs.length}`,
+  );
+  const closeGuideBtn = Array.from(container.querySelectorAll('[role="dialog"] button')).find((b) => /关闭/.test(b.textContent || ''));
+  if (closeGuideBtn) closeGuideBtn.click();
+  await flush(40);
+
+  // Right-click on Recent Project card -> context menu (Open / Rename / Copy path / Remove) + inline rename
+  if (recentCard) {
+    recentCard.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 220, clientY: 260 }));
+  }
+  await flush(40);
+  const recentCtx = container.querySelector('.pr-ctxmenu');
+  const renameMenuItem = recentCtx
+    ? Array.from(recentCtx.querySelectorAll('.pr-ctxmenu-item')).find((b) => /重命名/.test(b.textContent || ''))
+    : null;
+  check(
+    '首页「最近打开」卡片右击弹出菜单（打开工程 / 重命名显示名 / 复制路径 / 从列表移除）',
+    !!recentCtx && !!renameMenuItem && /从列表移除/.test(recentCtx.textContent || ''),
+    recentCtx ? recentCtx.textContent : 'missing',
+  );
+  if (renameMenuItem) renameMenuItem.click();
+  await flush(40);
+  const renameInput = container.querySelector('.pr-recent-rename-input');
+  if (renameInput) {
+    const nativeSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+    nativeSetter.call(renameInput, '我的第三篇论文');
+    renameInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+    renameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+  }
+  await flush(50);
+  const renamedNameEl = container.querySelector('.pr-recent-card .pr-recent-name');
+  check(
+    '重命名项目后首页卡片立即显示自定义名称并持久化保存',
+    !!renamedNameEl && renamedNameEl.textContent === '我的第三篇论文',
+    renamedNameEl ? renamedNameEl.textContent : 'missing',
+  );
+
+  console.log('\nopening project + loading document (the crash path) ...');
+  const actions = PR.getActions();
+  actions.openPath(fakeRoot);
+  await flush(120);
+  const store = PR.getStore();
+  const snapshot = store.getSnapshot();
+  check('document loaded into store', !!snapshot.doc, snapshot.doc ? `${snapshot.doc.stats.blocks} blocks` : 'none');
+  check('document render: no hook-order error', hookErrorsNow().length === 0, hookErrorsNow().slice(0, 2));
+  check('document render: no ErrorBoundary report', renderErrorReports().length === 0, renderErrorReports().slice(0, 1));
+  check('document render: title rendered', container.textContent.includes('Test Paper on Adaptive Control'));
+  const toolbarProjName = container.querySelector('.pr-project-name');
+  check('阅读页顶栏同步显示自定义重命名后的项目名', !!toolbarProjName && toolbarProjName.textContent === '我的第三篇论文', toolbarProjName ? toolbarProjName.textContent : 'missing');
+
+  // Failed translation badge click-to-retry check
+  const snapJob = PR.translation && PR.translation.snapshot ? PR.translation.snapshot() : null;
+  if (snapJob) {
+    snapJob.state = 'done';
+    snapJob.errorMap = { 'p1:0': 'timeout' };
+    PR.fx.emit('translation-job', snapJob);
+    await flush(50);
+  }
+  const retryBadge = container.querySelector('.prfx-badge-retry');
+  const txStartsBefore = fetchCalls.filter((c) => c.method === 'translateStart').length;
+  if (retryBadge) retryBadge.click();
+  await flush(80);
+  const txStartCallsAfter = fetchCalls.filter((c) => c.method === 'translateStart');
+  const lastRetryCall = txStartCallsAfter[txStartCallsAfter.length - 1];
+  check(
+    '翻译失败红色标签可点击，点击后仅针对失败句子发起重译',
+    !!retryBadge &&
+      txStartCallsAfter.length === txStartsBefore + 1 &&
+      lastRetryCall &&
+      lastRetryCall.params &&
+      Array.isArray(lastRetryCall.params.units) &&
+      lastRetryCall.params.units.length === 1 &&
+      lastRetryCall.params.units[0].unitId === 'p1:0',
+    lastRetryCall && lastRetryCall.params && lastRetryCall.params.units ? `units=${lastRetryCall.params.units.length}` : 'missing',
+  );
+
+  console.log('\nstate transitions ...');
+  async function transition(name, mutate, assertion) {
+    try {
+      mutate();
+    } catch (error) {
+      check(`${name}: mutation`, false, String(error && error.message ? error.message : error));
+      return;
+    }
+    await flush(90);
+    const errors = hookErrorsNow();
+    check(`${name}: no hook-order error`, errors.length === 0, errors.slice(0, 2));
+    check(`${name}: no render-error report`, renderErrorReports().length === 0, renderErrorReports().slice(-1));
+    if (assertion) check(`${name}: rendered`, assertion(container), `html ${container.innerHTML.length}`);
+  }
+
+  await transition('diff mode', () => actions.setMode('diff'), () => /diff|对比|修改|新增|删除/.test(container.textContent));
+  await transition('read mode back', () => actions.setMode('read'));
+  await transition('selection highlight', () => actions.setSelection({ blockId: 'p1', sentenceKeys: ['p1:0'], text: 'Adaptive controllers use task excitation', quote: 'Adaptive controllers use task excitation', sectionPath: ['1', 'Introduction'], line: 10 }), () => container.querySelector('.pr-selected') !== null);
+  await transition('chat panel open', () => actions.setPref('chatOpen', true), () => /对话|问|发送|chat/i.test(container.textContent));
+  await transition('focus mode + section', () => { actions.toggleFocusMode(true); actions.setFocusSection('s1'); }, () => /显示全文|聚焦/.test(container.textContent));
+  await transition('font sizes', () => { actions.setReaderFontSize(20); actions.setUiFontSize(17); }, () => /--pr-font-size|pr-root/.test(container.innerHTML));
+  /* Reading & translation switches now live cleanly inside Settings (keeping main toolbar uncluttered) */
+  check('主顶栏不再堆砌 4 个阅读/翻译开关', container.querySelectorAll('.pr-toolbar button[role="switch"]').length === 0, 'clean toolbar');
+  if (PR.settingsFeature && typeof PR.settingsFeature.open === 'function') PR.settingsFeature.open(null);
+  await flush(80);
+  const settingsSwitches = Array.prototype.slice.call(container.querySelectorAll('[role="dialog"] button[role="switch"]'));
+  const sentenceToggle = settingsSwitches.filter(function (btn) { const wrap = btn.closest('.pr-toggle-wrap'); return wrap && /逐句对照/.test(wrap.textContent || ''); })[0] || null;
+  check('设置弹窗内包含全部 4 个阅读与翻译开关（中英对照/逐句对照/划词翻译/自动翻译）', settingsSwitches.length === 4 && !!sentenceToggle, settingsSwitches.length + ' switches');
+  const modelInput = container.querySelector('[role="dialog"] input[placeholder="deepseek-flash"]');
+  const keyInput = container.querySelector('[role="dialog"] .prfx-key-input');
+  const keyEyeBtn = container.querySelector('[role="dialog"] .prfx-key-eye');
+  const keyTypeBefore = keyInput ? keyInput.getAttribute('type') : '';
+  if (keyEyeBtn) keyEyeBtn.click();
+  await flush(40);
+  const keyTypeAfter = keyInput ? keyInput.getAttribute('type') : '';
+  check(
+    '设置弹窗默认值采用浅色 placeholder（deepseek-flash）且 API Key 支持星号掩码与小眼睛切换',
+    !!modelInput && modelInput.value === '' && keyTypeBefore === 'password' && keyTypeAfter === 'text',
+    `modelPh=${!!modelInput} key=${keyTypeBefore}->${keyTypeAfter}`,
+  );
+  if (sentenceToggle) {
+    sentenceToggle.click();
+    await flush(90);
+    const offCount = container.querySelectorAll('[data-sid]').length;
+    check('逐句对照 off: sentence spans removed', offCount === 0 && store.getSnapshot().prefs.showSentences === false, 'spans=' + offCount + ' pref=' + store.getSnapshot().prefs.showSentences);
+    sentenceToggle.click();
+    await flush(90);
+    const onCount = container.querySelectorAll('[data-sid]').length;
+    check('逐句对照 on: sentence spans restored', onCount > 0 && store.getSnapshot().prefs.showSentences === true, 'spans=' + onCount);
+  }
+  if (PR.settingsFeature && typeof PR.settingsFeature.close === 'function') PR.settingsFeature.close();
+  await flush(60);
+  /* hover linkage works when on, and is disabled when off */
+  const firstSent = container.querySelector('.pr-p .pr-sent[data-sid]');
+  if (firstSent) {
+    firstSent.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+    await flush(30);
+    const sid = firstSent.getAttribute('data-sid');
+    check('逐句对照 on: hover highlights sentence pair', !!container.querySelector('[data-sid="' + sid + '"].pr-hl'), 'sid=' + sid);
+    actions.setPref('showSentences', false);
+    await flush(90);
+    const stale = container.querySelector('.pr-hl');
+    check('逐句对照 off: hover classes cleared', !stale);
+    actions.setPref('showSentences', true);
+    await flush(90);
+  }
+
+  /* exact phrase selection: translate selected words only (not the whole sentence) */
+  if (actions.setPref) actions.setPref('selectionTranslate', true);
+  await flush(30);
+  function selectWordsInFirstSentence(wordCount) {
+    const sent = container.querySelector('.pr-p .pr-sent[data-sid]');
+    if (!sent) return '';
+    let node = sent.firstChild;
+    while (node && node.nodeType !== 3) node = node.firstChild;
+    if (!node) return '';
+    const text = node.nodeValue || '';
+    const words = text.trim().split(/\s+/);
+    const phrase = words.slice(0, wordCount).join(' ');
+    const start = text.indexOf(phrase);
+    if (start < 0) return '';
+    const range = document.createRange();
+    range.setStart(node, start);
+    range.setEnd(node, start + phrase.length);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    document.body.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, button: 0 }));
+    return phrase;
+  }
+  const phrase = selectWordsInFirstSentence(2);
+  await flush(260);
+  const phraseCalls = fetchCalls.filter(function (call) { return call.method === 'translateSelection'; });
+  const phraseRequest = phraseCalls.length ? phraseCalls[phraseCalls.length - 1].params.text : '';
+  check('划词短语按选中文字翻译（不是整句）', !!phrase && phraseRequest === phrase, 'selected="' + phrase + '" requested="' + phraseRequest + '"');
+  check('划词弹窗显示选中短语译文', /【译】/.test(container.textContent) && container.textContent.indexOf('【译】' + (phrase || '')) >= 0, (container.textContent.match(/【译】[^\n]{0,40}/) || [''])[0]);
+  /* single word selection goes to the dictionary */
+  const word = selectWordsInFirstSentence(1);
+  await flush(260);
+  const dictCalls = fetchCalls.filter(function (call) { return call.method === 'lookupWord'; });
+  check('单词选中调用词典 lookupWord', dictCalls.length > 0 && String(dictCalls[dictCalls.length - 1].params.word || '').toLowerCase() === String(word || '').toLowerCase(), 'word="' + word + '" calls=' + dictCalls.length);
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+  /* --- full-featured annotation editor: bilingual + selection + AI + auto-save + single-slot stash --- */
+  function setTextareaValue(el, value) {
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value').set;
+    setter.call(el, value);
+    el.dispatchEvent(new window.Event('input', { bubbles: true }));
+  }
+
+  /* 1. Seed translation for p1 and ensure chat starts closed, then open annotation editor for p1 */
+  if (actions.setTranslation) {
+    actions.setTranslation({
+      state: 'done',
+      units: {
+        'p1:0': { zh: '自适应控制器利用任务激励学习未知参数。' },
+        'p1:1': { zh: '本文提出了一种主动激励方案。' },
+      },
+    });
+  }
+  if (PR.chat && typeof PR.chat.close === 'function') PR.chat.close();
+  await flush(40);
+  actions.openAnnotationEditor('p1');
+  await flush(80);
+  const annoBilingual = container.querySelector('.prfx-anno-bilingual');
+  const annoZhEl = annoBilingual && annoBilingual.querySelector('.prfx-anno-zh');
+  check(
+    '标注弹窗显示中英对照预览区',
+    !!annoBilingual && !!annoBilingual.querySelector('.prfx-anno-en') && !!annoZhEl && /自适应控制器/.test(annoZhEl.textContent || ''),
+    annoZhEl ? annoZhEl.textContent.slice(0, 30) : 'missing',
+  );
+
+  /* 2. Selection translate works inside the annotation editor bilingual preview */
+  const modalSent = container.querySelector('.prfx-anno-bilingual .pr-sent[data-sid]');
+  let modalDictTriggered = false;
+  if (modalSent) {
+    let tnode = modalSent.firstChild;
+    while (tnode && tnode.nodeType !== 3) tnode = tnode.firstChild;
+    if (tnode && tnode.nodeValue) {
+      const m = tnode.nodeValue.match(/[A-Za-z]{4,}/);
+      if (m) {
+        const idx = tnode.nodeValue.indexOf(m[0]);
+        const beforeDict = fetchCalls.filter((c) => c.method === 'lookupWord').length;
+        const r = document.createRange();
+        r.setStart(tnode, idx);
+        r.setEnd(tnode, idx + m[0].length);
+        const sel = window.getSelection();
+        sel.removeAllRanges();
+        sel.addRange(r);
+        document.body.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, button: 0 }));
+        await flush(220);
+        const afterDict = fetchCalls.filter((c) => c.method === 'lookupWord').length;
+        modalDictTriggered = afterDict > beforeDict;
+      }
+    }
+  }
+  check('标注界面内划词查词正常工作', modalDictTriggered, 'lookupWord triggered in modal');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await flush(60);
+
+  /* 3. AI chat opens alongside annotation editor without closing it */
+  const aiBtn = Array.from(container.querySelectorAll('.prfx-anno-dialog-head-actions button')).find((b) => /AI 对话|AI Chat/.test(b.textContent || ''));
+  if (aiBtn) aiBtn.click();
+  await flush(80);
+  check('标注界面内可同时使用右侧 AI 对话', !!container.querySelector('.prfx-anno-overlay-with-chat') && !!container.querySelector('.prfx-chat'), 'chat + editor open');
+
+  /* 4. Type a note, click blank backdrop -> stashes to side tab + in-doc marker */
+  const noteArea = container.querySelector('.prfx-anno-textarea-lg');
+  if (noteArea) setTextareaValue(noteArea, '暂存草稿测试内容');
+  await flush(40);
+  const overlayEl = container.querySelector('.prfx-anno-overlay');
+  if (overlayEl) overlayEl.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+  await flush(80);
+  check('点击空白处收起到侧边暂存标识', !container.querySelector('.prfx-anno-dialog') && !!container.querySelector('.prfx-anno-stash-tab'), 'docked');
+  check('正文段落显示已收起标注标记', !!container.querySelector('[data-block-id="p1"] .prfx-anno-stashed-mark'), 'in-doc badge');
+
+  /* 5. Opening a second block (p2) and trying to stash triggers max-1 conflict warning */
+  actions.openAnnotationEditor('p2');
+  await flush(80);
+  const overlay2 = container.querySelector('.prfx-anno-overlay');
+  if (overlay2) overlay2.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, cancelable: true, button: 0 }));
+  await flush(80);
+  check('第二个地方收起时弹出最多1处提醒', !!container.querySelector('.prfx-anno-conflict'), 'conflict banner shown');
+  const cancelBtn2 = Array.from(container.querySelectorAll('.prfx-anno-foot-right button')).find((b) => /取消|Cancel/.test(b.textContent || ''));
+  if (cancelBtn2) cancelBtn2.click();
+  await flush(60);
+
+  /* 6. Clicking the side tab re-expands p1 with typed draft intact, and clicking × auto-saves */
+  const stashMainBtn = container.querySelector('.prfx-anno-stash-main');
+  if (stashMainBtn) stashMainBtn.click();
+  await flush(80);
+  const restoredNote = container.querySelector('.prfx-anno-textarea-lg');
+  check('点击侧边标识重新展开并保留草稿', !!restoredNote && restoredNote.value === '暂存草稿测试内容', restoredNote ? restoredNote.value : 'missing');
+  const savesBeforeClose = fetchCalls.filter((c) => c.method === 'saveAnnotation').length;
+  const closeXBtn = container.querySelector('.prfx-anno-dialog-head-actions .prfx-iconbtn');
+  if (closeXBtn) closeXBtn.click();
+  await flush(120);
+  const savesAfterClose = fetchCalls.filter((c) => c.method === 'saveAnnotation').length;
+  check('点叉关闭时自动保存修改内容', savesAfterClose === savesBeforeClose + 1 && !container.querySelector('.prfx-anno-dialog'), 'saves=' + savesAfterClose);
+
+  /* 7. Right-click on a sentence pops up context menu -> 单句批注 opens single-sentence editor */
+  const secondSent = container.querySelector('.pr-p .pr-sent[data-sid="p1:1"]');
+  if (secondSent) {
+    secondSent.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 220, clientY: 180 }));
+  }
+  await flush(60);
+  const ctxMenu = container.querySelector('.prfx-ctxmenu');
+  const sentMenuItem = ctxMenu && Array.from(ctxMenu.querySelectorAll('button')).find((b) => /单句批注|Annotate this sentence/.test(b.textContent || ''));
+  check('右击句子弹出包含「单句批注」的上下文菜单', !!ctxMenu && !!sentMenuItem, sentMenuItem ? sentMenuItem.textContent : 'missing');
+  if (sentMenuItem) sentMenuItem.click();
+  await flush(80);
+  const sentDialogTitle = container.querySelector('.prfx-anno-dialog-title');
+  const sentEnBox = container.querySelector('.prfx-anno-bilingual .prfx-anno-en');
+  const sentZhBox = container.querySelector('.prfx-anno-bilingual .prfx-anno-zh');
+  check(
+    '单句批注界面仅聚焦该单句并显示其中英对照',
+    !!sentDialogTitle && /单句批注/.test(sentDialogTitle.textContent || '') &&
+      !!sentEnBox && sentEnBox.textContent.indexOf('active excitation') >= 0 && sentEnBox.textContent.indexOf('Adaptive controllers') < 0 &&
+      !!sentZhBox && sentZhBox.textContent.indexOf('主动激励方案') >= 0,
+    sentEnBox ? sentEnBox.textContent.slice(0, 50) : 'missing',
+  );
+  const sentNoteArea = container.querySelector('.prfx-anno-textarea-lg');
+  if (sentNoteArea) setTextareaValue(sentNoteArea, '单句批注意见测试');
+  await flush(40);
+  const savesBeforeSent = fetchCalls.filter((c) => c.method === 'saveAnnotation').length;
+  const closeSentX = container.querySelector('.prfx-anno-dialog-head-actions .prfx-iconbtn');
+  if (closeSentX) closeSentX.click();
+  await flush(120);
+  const sentSaveCalls = fetchCalls.filter((c) => c.method === 'saveAnnotation');
+  const lastSentSave = sentSaveCalls.length ? sentSaveCalls[sentSaveCalls.length - 1] : null;
+  check(
+    '单句批注保存携带 sentenceId',
+    sentSaveCalls.length === savesBeforeSent + 1 && lastSentSave && lastSentSave.params && lastSentSave.params.annotation && lastSentSave.params.annotation.sentenceId === 'p1:1',
+    lastSentSave && lastSentSave.params && lastSentSave.params.annotation ? lastSentSave.params.annotation.sentenceId : 'none',
+  );
+
+  /* 8. Per-sentence blue frame + hover approval pill + clean 3-box modal (Modified EN+ZH / Diff / Original) */
+  actions.setAnnotations([
+    {
+      id: 'ann-ai-1',
+      blockId: 'p1',
+      sentenceId: 'p1:0',
+      file: 'main.tex',
+      sectionPath: ['1 Introduction'],
+      line: 10,
+      quote: 'Adaptive controllers use task excitation to learn unknown parameters.',
+      note: 'input constraints 建议改得更专业。',
+      suggestion: '',
+      status: 'replied',
+      aiResponse: {
+        decision: 'modified',
+        reply: '已按建议优化术语表述，并保持公式与引用不变。',
+        originalLatex: 'Adaptive controllers use task excitation \\cite{soloperto2020,parsi2023} to learn unknown parameters.',
+        proposedLatex: 'Adaptive controllers utilize task excitation for $H_\\infty$ control \\cite{soloperto2020,parsi2023,lopez2021} to identify unknown parameters. This ensures bounded convergence.',
+        proposedZh: '【译】自适应控制器利用任务激励满足 $H_\\infty$ 控制指标 [16]–[18] 并辨识未知参数。这保证了有界收敛。',
+        repliedAt: '2026-11-29T12:00:00.000Z',
+      },
+    },
+  ]);
+  await flush(80);
+  const blueSentSpan = container.querySelector('[data-sid="p1:0"].pr-sent-ai-replied');
+  const bottomClutter = container.querySelector('[data-block-id="p1"] .prfx-anno-replied-mark');
+  check('单句 AI 回复以蓝色框直接标注在对应句子上（无底部堆叠按钮）', !!blueSentSpan && !bottomClutter, blueSentSpan ? 'framed inline' : 'missing');
+
+  // Hovering a multi-line blue-framed sentence pops up the floating 点击审批 pill tightly above the hovered line
+  if (blueSentSpan) {
+    blueSentSpan.getBoundingClientRect = () => ({ left: 40, top: 140, right: 680, bottom: 224, width: 640, height: 84 });
+    blueSentSpan.getClientRects = () => [
+      { left: 280, top: 140, right: 680, bottom: 164, width: 400, height: 24 },
+      { left: 40, top: 170, right: 680, bottom: 194, width: 640, height: 24 },
+      { left: 40, top: 200, right: 320, bottom: 224, width: 280, height: 24 },
+    ];
+    blueSentSpan.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true, clientX: 460, clientY: 182 }));
+  }
+  await flush(60);
+  const hoverTip = container.querySelector('.prfx-sent-review-tip');
+  const hoverTipBtn = container.querySelector('.prfx-sent-review-tip-btn');
+  const tipLeft = hoverTip ? parseInt(hoverTip.style.left, 10) : 0;
+  const tipTop = hoverTip ? parseInt(hoverTip.style.top, 10) : 0;
+  check(
+    '鼠标悬停跨行蓝框句子时，浮标紧贴当前悬停行与鼠标位置（不再漂到整段左上角）',
+    !!hoverTip && !!hoverTipBtn && /点击审批/.test(hoverTipBtn.textContent || '') && tipTop === 138 && tipLeft >= 340 && tipLeft <= 460,
+    hoverTip ? `left=${tipLeft}, top=${tipTop}` : 'missing',
+  );
+  if (hoverTipBtn) hoverTipBtn.click();
+  await flush(140);
+
+  // Verify clean 3-box structure:
+  //   Box 1: shows modified EN + translated ZH by default, with 修改对比 & 显示原文 tabs
+  //   Box 2: 问题 / 想法 (NO 修改建议 textarea!)
+  //   Box 3: AI 审阅回复 below Box 2, with ✓ 认可并合入正文 (NO 退回重改 / 不采纳!)
+  const dialogEl = container.querySelector('.prfx-anno-dialog');
+  const modEn = container.querySelector('.prfx-anno-bilingual .prfx-anno-en');
+  const modZh = container.querySelector('.prfx-anno-bilingual .prfx-anno-zh');
+  const textareas = dialogEl ? dialogEl.querySelectorAll('textarea') : [];
+  const aiCard = container.querySelector('.prfx-ai-card');
+  const approveBtn = container.querySelector('.prfx-ai-card .prfx-btn-approve');
+  const hasRemovedBtns = !!(dialogEl && /退回重改|不采纳|修改建议/.test(dialogEl.textContent || ''));
+  check(
+    '3 框精简布局：顶部默认显示修改后英文+译文，去掉修改建议/退回重改/不采纳',
+    !!modEn && /utilize task excitation/.test(modEn.textContent || '') &&
+      !!modZh && /【译】/.test(modZh.textContent || '') &&
+      textareas.length === 1 && !hasRemovedBtns &&
+      !!aiCard && /已按建议优化术语表述/.test(aiCard.textContent || '') && !!approveBtn,
+    'textareas=' + textareas.length + ' removedBtns=' + hasRemovedBtns,
+  );
+  const dualPanes = dialogEl ? dialogEl.querySelectorAll('.prfx-anno-dual .prfx-anno-pane') : [];
+  const modCiteSpan = modEn ? modEn.querySelector('.pr-cite') : null;
+  const modZhCiteSpan = modZh ? modZh.querySelector('.pr-cite') : null;
+  const modEnMath = modEn ? modEn.querySelector('.pr-math .katex') : null;
+  const modZhMath = modZh ? modZh.querySelector('.pr-math .katex') : null;
+  check(
+    '批注弹窗中英文参考文献标号完全一致（同步为 [4, 5, 6]，纠正 AI 猜测的 [16]–[18]）且左右双框行内公式均经 KaTeX 渲染',
+    dualPanes.length === 2 &&
+      !!modCiteSpan &&
+      modCiteSpan.textContent === '[4, 5, 6]' &&
+      !!modZhCiteSpan &&
+      modZhCiteSpan.textContent === '[4, 5, 6]' &&
+      !/16/.test(modZh ? modZh.textContent || '' : '') &&
+      !!modEnMath &&
+      !!modZhMath &&
+      !/\\cite\{|\$H_/.test(modEn ? modEn.textContent || '' : ''),
+    `enCite=${modCiteSpan ? modCiteSpan.textContent : 'missing'} zhCite=${modZhCiteSpan ? modZhCiteSpan.textContent : 'missing'} math=${!!modEnMath}/${!!modZhMath}`,
+  );
+  const modEnS1 = modEn ? modEn.querySelector('[data-sid="mod:1"]') : null;
+  const modZhS1 = modZh ? modZh.querySelector('[data-sid="mod:1"]') : null;
+  if (modEnS1) {
+    modEnS1.dispatchEvent(new window.MouseEvent('mouseover', { bubbles: true }));
+  }
+  await flush(20);
+  check(
+    '批注修改弹窗内支持中英逐句悬停高亮对照（悬停英文第 2 句同步高亮右侧中文第 2 句）',
+    !!modEnS1 && !!modZhS1 && modEnS1.classList.contains('pr-hl') && modZhS1.classList.contains('pr-hl'),
+    `enHl=${!!(modEnS1 && modEnS1.classList.contains('pr-hl'))} zhHl=${!!(modZhS1 && modZhS1.classList.contains('pr-hl'))}`,
+  );
+  const clearNoteBtn = dialogEl ? dialogEl.querySelector('.prfx-anno-clear-note-btn') : null;
+  const clearNoteTip = clearNoteBtn && clearNoteBtn.parentElement ? clearNoteBtn.parentElement.querySelector('.prfx-tooltip') : null;
+  if (clearNoteBtn) clearNoteBtn.click();
+  await flush(40);
+  check(
+    '「问题 / 想法」右上角提供带悬停说明的垃圾桶清空图标，点击一键清空内容',
+    !!clearNoteBtn &&
+      !!clearNoteTip &&
+      /清空内容/.test(clearNoteTip.textContent || '') &&
+      textareas[0] &&
+      textareas[0].value === '',
+    `tip=${clearNoteTip ? clearNoteTip.textContent : 'missing'} val=${textareas[0] ? JSON.stringify(textareas[0].value) : 'missing'}`,
+  );
+
+  // Toggle 修改对比 & 显示原文 tabs in Box 1
+  const diffTab = Array.from(container.querySelectorAll('.prfx-view-tab')).find((b) => /修改对比/.test(b.textContent || ''));
+  const origTab = Array.from(container.querySelectorAll('.prfx-view-tab')).find((b) => /显示原文/.test(b.textContent || ''));
+  if (diffTab) diffTab.click();
+  await flush(40);
+  const diffDualPanes = dialogEl ? dialogEl.querySelectorAll('.prfx-anno-dual .prfx-anno-pane') : [];
+  const diffText = (container.querySelector('.prfx-patch-diff-reading') || {}).textContent || '';
+  check(
+    '点击「修改对比」展示红删绿增 Diff、解析 [4, 5, 6] 且保留右侧中文对照框',
+    !!container.querySelector('.prfx-patch-del') &&
+      !!container.querySelector('.prfx-patch-ins') &&
+      diffDualPanes.length === 2 &&
+      /\[4, 5, 6\]/.test(diffText) &&
+      !/\\cite\{/.test(diffText),
+    `panes=${diffDualPanes.length}`,
+  );
+  if (origTab) origTab.click();
+  await flush(40);
+  check('点击「显示原文」切回原始中英对照', /use task excitation/.test((container.querySelector('.prfx-anno-bilingual .prfx-anno-en') || {}).textContent || ''), 'orig ok');
+
+  const applyBefore = fetchCalls.filter((c) => c.method === 'applyAnnotationPatch').length;
+  if (approveBtn) approveBtn.click();
+  await flush(120);
+  const applyAfter = fetchCalls.filter((c) => c.method === 'applyAnnotationPatch').length;
+  check('点击 ✓ 审批按钮触发 applyAnnotationPatch 合入正文', applyAfter === applyBefore + 1, 'calls=' + applyAfter);
+
+  /* 9. Single-sentence open note = yellow text ONLY (no whole-paragraph yellow bg); paragraph note = yellow bg; Finalize & Clean */
+  actions.setAnnotations([
+    {
+      id: 'ann-sent-open-1',
+      blockId: 'p1',
+      sentenceId: 'p1:0',
+      line: 10,
+      quote: 'Adaptive controllers use task excitation to learn unknown parameters.',
+      note: '单句待 AI 修改测试',
+      status: 'open',
+    },
+  ]);
+  await flush(60);
+  const sentHasYellowText = !!container.querySelector('[data-sid="p1:0"].pr-sent-annotated');
+  const paraYellowOnSentOnly = !!container.querySelector('[data-block-id="p1"].pr-annotated');
+  check(
+    '单句待修改批注仅高亮该句黄色字体，不把整段染黄',
+    sentHasYellowText && !paraYellowOnSentOnly,
+    `sent=${sentHasYellowText} paraYellow=${paraYellowOnSentOnly}`,
+  );
+
+  actions.setAnnotations([
+    {
+      id: 'ann-pending-1',
+      blockId: 'p1',
+      sentenceId: 'p1:0',
+      line: 10,
+      quote: 'Adaptive controllers use task excitation to learn unknown parameters.',
+      note: '待处理',
+      status: 'replied',
+      aiResponse: { decision: 'modified', reply: '建议修改', originalLatex: 'a', proposedLatex: 'b' },
+    },
+  ]);
+  await flush(60);
+  const finalizeBtnBlocked = Array.from(container.querySelectorAll('button')).find((b) => /定稿清痕/.test(b.textContent || ''));
+  if (finalizeBtnBlocked) finalizeBtnBlocked.click();
+  await flush(60);
+  check('存在未决批注时，点击「定稿清痕」会拦截并提示剩余条目', !!container.querySelector('.prfx-finalize-box-blocked'), 'blocked modal');
+  const closeBlockedBtn = Array.from(container.querySelectorAll('[role="dialog"] button')).find((b) => /关闭/.test(b.textContent || ''));
+  if (closeBlockedBtn) closeBlockedBtn.click();
+  await flush(40);
+
+  // Now mark all annotations settled (1 paragraph-level + 1 sentence-level applied) — yellow paragraph + green sentence marks visible
+  actions.setAnnotations([
+    {
+      id: 'ann-done-para',
+      blockId: 'p1',
+      line: 10,
+      quote: 'Adaptive controllers...',
+      note: '整段批注已解决',
+      status: 'applied',
+      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'a', appliedProposed: 'b' },
+    },
+    {
+      id: 'ann-done-1',
+      blockId: 'p1',
+      sentenceId: 'p1:0',
+      line: 10,
+      quote: 'Adaptive controllers use task excitation to learn unknown parameters.',
+      note: '已解决',
+      status: 'applied',
+      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'a', appliedProposed: 'b' },
+    },
+  ]);
+  await flush(60);
+  const hasYellowBefore = !!container.querySelector('[data-block-id="p1"].pr-annotated');
+  const hasGreenBefore = !!container.querySelector('[data-sid="p1:0"].pr-sent-ai-applied');
+  const finalizeBtnReady = container.querySelector('.prfx-btn-finalize-ready');
+  check('全篇已定稿时工具栏高亮显示「✓ 定稿清痕」（此时整段批注可见黄底、单句可见绿标）', hasYellowBefore && hasGreenBefore && !!finalizeBtnReady, 'ready');
+  if (finalizeBtnReady) finalizeBtnReady.click();
+  await flush(60);
+  const readyBox = container.querySelector('.prfx-finalize-box-ready');
+  const confirmFinalizeBtn = container.querySelector('[role="dialog"] .prfx-btn-approve');
+  const finBefore = fetchCalls.filter((c) => c.method === 'finalizeAnnotations').length;
+  if (confirmFinalizeBtn) confirmFinalizeBtn.click();
+  await flush(140);
+  const finAfter = fetchCalls.filter((c) => c.method === 'finalizeAnnotations').length;
+  const hasYellowAfter = !!container.querySelector('[data-block-id="p1"].pr-annotated');
+  const hasGreenAfter = !!container.querySelector('[data-sid="p1:0"].pr-sent-ai-applied');
+  check(
+    '确认定稿清痕后归档并恢复清爽页面（清除黄色段落底色与绿色句子标记）',
+    !!readyBox && finAfter === finBefore + 1 && !hasYellowAfter && !hasGreenAfter,
+    `calls=${finAfter} yellow=${hasYellowAfter} green=${hasGreenAfter}`,
+  );
+
+  /* 10. Direct manual tweak in brand-new 单句批注 (no AI reply yet) */
+  const freshSent = container.querySelector('[data-sid="p1:1"]');
+  if (freshSent) {
+    freshSent.dispatchEvent(new window.MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 200, clientY: 200 }));
+  }
+  await flush(60);
+  const freshMenuBtn = container.querySelector('.prfx-ctxmenu-item-primary');
+  if (freshMenuBtn) freshMenuBtn.click();
+  await flush(80);
+  const tweakBtn = container.querySelector('.prfx-tweak-btn');
+  check('未经过 AI 的单句批注弹窗也能直接看到「✎ 微调修改稿」按钮', !!tweakBtn && /微调修改稿/.test(tweakBtn.textContent || ''), tweakBtn ? tweakBtn.textContent : 'missing');
+  if (tweakBtn) tweakBtn.click();
+  await flush(100);
+  const tweakArea = container.querySelector('.prfx-tweak-textarea');
+  check('点击「✎ 微调修改稿」展开原始 LaTeX 编辑框', !!tweakArea && /active excitation/.test(tweakArea.value || ''), tweakArea ? tweakArea.value.slice(0, 40) : 'missing');
+  if (tweakArea) setTextareaValue(tweakArea, 'This paper develops a novel active excitation scheme.');
+  await flush(60);
+  const manualDiffDel = container.querySelector('.prfx-patch-del');
+  const manualApplyBtn = container.querySelector('.prfx-manual-edit-bar .prfx-btn-approve');
+  const manualBefore = fetchCalls.filter((c) => c.method === 'applyDirectManualEdit').length;
+  if (manualApplyBtn) manualApplyBtn.click();
+  await flush(140);
+  const manualAfter = fetchCalls.filter((c) => c.method === 'applyDirectManualEdit').length;
+  check(
+    '直接手动微调后展示红删绿增对比并可一键合入正文',
+    !!manualDiffDel && manualAfter === manualBefore + 1,
+    `diff=${!!manualDiffDel} calls=${manualAfter}`,
+  );
+
+  /* 11. Subtle bottom-corner word count pill on active text selection */
+  const wcSpan = container.querySelector('[data-sid="p1:0"]');
+  if (wcSpan && wcSpan.firstChild) {
+    const wcText = 'Adaptive controllers use task excitation';
+    const wcRange = {
+      commonAncestorContainer: wcSpan,
+      startContainer: wcSpan.firstChild,
+      endContainer: wcSpan.firstChild,
+      getBoundingClientRect: () => ({ left: 100, top: 100, right: 300, bottom: 120, width: 200, height: 20 }),
+    };
+    window.getSelection = () => ({ isCollapsed: false, rangeCount: 1, getRangeAt: () => wcRange, toString: () => wcText });
+    document.dispatchEvent(new window.Event('selectionchange'));
+  }
+  await flush(60);
+  const wcPill = container.querySelector('.prfx-wordcount');
+  check('选中文本时底部低调显示实时词数与字符数统计', !!wcPill && /5 词/.test(wcPill.textContent || ''), wcPill ? wcPill.textContent : 'missing');
+  window.getSelection = () => ({ isCollapsed: true, rangeCount: 0, toString: () => '' });
+  document.dispatchEvent(new window.Event('selectionchange'));
+  await flush(40);
+  check('取消选中后底部字数统计条自动隐去', !container.querySelector('.prfx-wordcount'), 'hidden');
+
+  /* 12. Clean toolbar polish: single Finalize button, compact Copy AI Prompt icon+tooltip, no blank stats button, Home returns to landing+stats */
+  const finalizeBtnsAll = Array.from(container.querySelectorAll('button')).filter((b) => /定稿清痕/.test(b.textContent || ''));
+  const sidebarFinalize = container.querySelector('.pr-sidebar button.prfx-btn-finalize-ready');
+  const copyPromptTooltip = container.querySelector('.prfx-tipwrap .prfx-tooltip');
+  check('「复制 AI 审阅指令」已精简为带悬停提示弹窗的小图标', !!copyPromptTooltip && /复制 AI 审阅指令/.test(copyPromptTooltip.textContent || ''), 'compact icon+tooltip');
+  check('左侧目录栏不再重复显示「定稿清痕」', !sidebarFinalize && finalizeBtnsAll.length <= 1, `count=${finalizeBtnsAll.length}`);
+  check('右上角不再有无图标的空白统计按钮', !container.querySelector('.prfx-stats-pill'), 'removed');
+
+  const homeBtn = Array.from(container.querySelectorAll('.pr-toolbar button')).find((b) => /主页/.test(b.textContent || ''));
+  check('左上角提供「主页」返回按钮', !!homeBtn, homeBtn ? homeBtn.textContent : 'missing');
+  if (homeBtn) homeBtn.click();
+  await flush(80);
+  check('点击左上角「主页」回到主目录并展示统计卡片', !!container.querySelector('.pr-landing') && !!container.querySelector('.prfx-stats-card'), 'home+stats');
+  actions.openPath(fakeRoot);
+  await flush(120);
+
+  /* 13. Content-aware re-anchoring when a newly inserted paragraph shifts downstream blockId/sentenceId */
+  actions.setAnnotations([
+    {
+      id: 'ann-shifted-green',
+      blockId: 'p1',
+      sentenceId: 'p1:0',
+      line: 10,
+      quote: 'Old wording before edit.',
+      note: '已合入修改',
+      status: 'applied',
+      approval: {
+        state: 'approved',
+        appliedFile: 'main.tex',
+        appliedOriginal: 'Old wording before edit.',
+        appliedProposed: 'The disturbance observer estimates the lumped uncertainty in the plant.',
+      },
+    },
+    {
+      id: 'ann-shifted-purple',
+      blockId: 'p2',
+      sentenceId: 'p2:0',
+      line: 30,
+      quote: 'This paper proposes an active excitation scheme.',
+      note: '二轮重改意见',
+      status: 'open',
+      needsRevision: true,
+      revisionRound: 2,
+      aiHistory: [{ decision: 'modified', reply: '上一轮回复', originalLatex: 'This paper proposes an active excitation scheme.' }],
+    },
+  ]);
+  await flush(60);
+  const wrongP1Green = !!container.querySelector('[data-sid="p1:0"].pr-sent-ai-applied');
+  const rightP2Green = !!container.querySelector('[data-sid="p2:0"].pr-sent-ai-applied');
+  const wrongP2Purple = !!container.querySelector('[data-sid="p2:0"].pr-sent-ai-followup');
+  const rightP11Purple = !!container.querySelector('[data-sid="p1:1"].pr-sent-ai-followup');
+  check(
+    '前文新增段落导致后续 blockId/sentenceId 顺延错位时，批注自动按内容重锚定到真实目标句（不再错标到新段落）',
+    !wrongP1Green && rightP2Green && !wrongP2Purple && rightP11Purple,
+    `wrongP1Green=${wrongP1Green} rightP2Green=${rightP2Green} wrongP2Purple=${wrongP2Purple} rightP11Purple=${rightP11Purple}`,
+  );
+  actions.setAnnotations([]);
+  await flush(40);
+
+  await transition('focus off', () => { actions.toggleFocusMode(false); actions.setSelection(null); });
+  await transition('document reload', async () => { await actions.reload(); });
+
+  check('no render-error reports at end', renderErrorReports().length === 0, renderErrorReports().slice(0, 2));
+  check('no hook-order errors at end', hookErrorsNow().length === 0, hookErrorsNow().slice(0, 2));
+
+  try {
+    reactRoot.unmount();
+  } catch (error) {
+    /* ignore */
+  }
+  if (typeof disposal === 'function') disposal();
+
+  const failed = results.filter((item) => !item.ok);
+  console.log(`\n===== REAL-REACT HOOK SMOKE: ${results.length - failed.length}/${results.length} passed =====`);
+  if (failed.length) {
+    for (const item of failed) console.log(`  FAILED: ${item.name} — ${JSON.stringify(item.detail)}`);
+    process.exit(1);
+  }
+}
+
+main().catch((error) => {
+  console.error('HARNESS ABORTED:', error && error.stack ? error.stack : error);
+  console.error('captured console errors:', consoleErrors.slice(0, 5));
+  process.exit(2);
+});

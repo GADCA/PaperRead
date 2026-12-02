@@ -1,0 +1,2596 @@
+/**
+ * PaperRead — client-features i18n dictionary + shared feature runtime.
+ *
+ * This is the first file of the client-features group (05 sorts before 80..84). It only
+ * *defines* shared state on PR — no timers, listeners or DOM access at load time (apart
+ * from reading the feature-private prefs from localStorage).
+ *
+ * Extension contract followed here (frozen in src/client/40-layout.js):
+ *   PR.features[id] = { id, order?, toolbar(fctx), toolbarRight(fctx), belowToolbar(fctx),
+ *                       sidebarPanel(fctx), rightPanel(fctx), rightPanelWidth?, overlays(fctx),
+ *                       init(app), hooks:{...} }
+ *   fctx = { state, actions, t, api, PR, store, app }
+ * PR.fx.state()/actions() also tolerate a bare store snapshot as first argument.
+ *
+ * Round 2 additions: diff accepted-view pref (hideDeleted), selection-context tracking for the
+ * AI chat panel (PR.fx.lastSelection), and the i18n keys for 85-chat.js.
+ * Round 3 additions: em-based UI sizing for every feature surface (follows client-reader's
+ * --pr-ui-font-size), minimal selection popup + word-dictionary styles, chat math
+ * baseline/no-scrollbar styling, settings font-stepper styles, and removal of all amber
+ * decoration (diff colours stay owned by client-reader 70-styles).
+ * Round 4 additions: VS Code Codex/Copilot-style AI chat panel — sticky header (新对话/关闭
+ * icon buttons), compact empty state with suggestion pills, article-style markdown answers,
+ * right-aligned user bubbles, time dividers, 已处理 N 秒 / 正在响应… status rows, and the
+ * rounded composer (auto-grow textarea, model dropdown, circular send/stop button).
+ *
+ * Shared helpers exposed on PR (used by 80-selection/81-annotations/82-translation/
+ * 83-diff/84-settings/85-chat):
+ *   PR.tf(key, params)                     localized feature string
+ *   PR.fx.state(fctx) / PR.fx.actions(fctx) normalized render context
+ *   PR.fx.act / PR.fx.has / PR.fx.actAny   call App actions defensively (never throw)
+ *   PR.fx.prefs / setPref / usePrefs       preference access + persistence fallback
+ *   PR.fx.zhMapOf / annotationsOf / diffOf tolerant reads of App state slices
+ *   PR.fx.model.*                          document model helpers (blocks / sections / text)
+ *   PR.fx.dom.*                            find / scroll / highlight reader DOM nodes
+ *   PR.fx.ui.*                             PR component primitives with plain-h() fallbacks
+ *   PR.fx.Boundary / PR.fx.guard           per-slot error boundary (reports render-error)
+ *   PR.fx.css                              feature CSS (rendered by 80-selection's overlay)
+ *   PR.fx.registerFeature(id, spec)        fill PR.features
+ */
+(function () {
+  'use strict';
+
+  /* ================================================================
+   * 1. Dictionaries (zh is the primary UI language, en is the fallback)
+   * ================================================================ */
+
+  var ZH = {
+    // --- translation controller -------------------------------------------------
+    'fx.translateFull': '翻译全文',
+    'fx.translateSection': '翻译本节',
+    'fx.cancelTranslate': '取消翻译',
+    'fx.translateProgress': '翻译进度',
+    'fx.translating': '翻译中…',
+    'fx.translateDone': '翻译完成',
+    'fx.translateCancelled': '翻译已取消',
+    'fx.translateFailed': '翻译失败',
+    'fx.translateErrors': '{n} 句失败',
+    'fx.translateRetryFailed': '点击重试翻译失败的 {n} 句',
+    'fx.translateRetryingFailed': '正在重试 {n} 句失败翻译…',
+    'fx.translateClickRetry': '点击重试翻译',
+    'fx.cacheHits': '{n} 条命中缓存',
+    'fx.cacheHitsShort': '缓存 {n}',
+    'fx.showZh': '中英对照',
+    'fx.showZhTip': '在英文段落下显示中文译文',
+    'fx.sentenceHover': '逐句对照',
+    'fx.sentenceHoverTip': '悬停英文句子时高亮对应中文（配合中英对照）',
+    'fx.sentenceEnabled': '逐句对照已开启：悬停中/英句子会联动高亮',
+    'fx.sentenceDisabled': '逐句对照已关闭：悬停不再联动高亮',
+    'fx.selectionTranslate': '划词翻译',
+    'fx.selectionTranslateTip': '选中正文英文句子，弹出中文翻译',
+    'fx.autoTranslate': '自动翻译',
+    'fx.autoTranslateTip': '打开论文后自动翻译全文（有缓存时很快）',
+    'fx.noActiveSection': '当前没有可见章节',
+    'fx.nothingToTranslate': '没有可翻译的句子',
+    'fx.translateUnavailable': '翻译服务不可用',
+    'fx.retranslate': '重新翻译',
+    'fx.translateStarted': '已开始翻译：{scope}',
+    'fx.scopeAll': '全文 {n} 句',
+    'fx.scopeSection': '本节 {n} 句',
+    'fx.unitsCount': '{n} 句',
+    'fx.emptyZh': '（暂无译文）',
+    'fx.translateNeedsDoc': '请先打开论文工程',
+    'fx.translateNoKey': '未检测到 DEEPSEEK_API_KEY，请在系统环境变量中设置后刷新页面重试。',
+    'fx.translateModuleMissing': '翻译模块未就绪，请刷新页面后重试。',
+    'fx.translateHttp': '翻译服务返回错误：{message}',
+    'fx.translatePartial': '已完成 {done}/{total}，{failed} 句失败',
+    'fx.translateJobIdle': '尚未开始翻译',
+    'fx.translateCancelFailed': '取消失败：{message}',
+    'fx.translateFailedRetryHint': '可稍后点击“翻译全文”重试，已完成的句子会从缓存直接命中。',
+    'fx.zhOn': '译文',
+    'fx.zhOff': '已隐藏译文',
+    'fx.toggleOn': '开',
+    'fx.toggleOff': '关',
+    'fx.autoTranslateRan': '已自动开始翻译',
+    // --- selection translate ---------------------------------------------------
+    'fx.selectionTitle': '划词翻译',
+    'fx.selectionLoading': '翻译中…',
+    'fx.selectionFailed': '划词翻译失败：{message}',
+    'fx.selectionTooShort': '请选择至少 2 个英文字符',
+    'fx.selectionNotEnglish': '选中内容不是英文句子',
+    'fx.selectionContext': '上下文',
+    'fx.selectionAnnotate': '标注选中',
+    'fx.selectionCached': '缓存命中',
+    'fx.selectionHint': '选中英文句子即可查看中文翻译',
+    'fx.selectionClose': '关闭',
+    'fx.selectionOutside': '请在正文区域选择英文内容',
+    'fx.selectionDomainHint': '控制科学与工程 · 术语优先',
+    // --- annotations ------------------------------------------------------------
+    'fx.annotationBadge': '标注 {n}',
+    'fx.annotationPanel': '标注',
+    'fx.annotationPanelTitle': '标注列表',
+    'fx.annotationEmpty': '还没有标注。选中正文段落，或使用段落右侧的标注按钮添加。',
+    'fx.annotationEmptyHint': '选中英文句子后点击“标注选中”，或点击段落右侧的标注按钮。',
+    'fx.annotationEditorTitle': '添加标注',
+    'fx.annotationEditTitle': '编辑标注',
+    'fx.annotationNote': '问题 / 想法',
+    'fx.annotationNotePh': '记录你不理解或想修改的地方…',
+    'fx.annotationClearNote': '清空内容',
+    'fx.annotationClearNoteTip': '一键清空当前「问题 / 想法」，方便重新填写新一轮修改意见',
+    'fx.annotationPaneEn': '英文',
+    'fx.annotationPaneZh': '中文译文',
+    'fx.annotationSuggestion': '修改建议',
+    'fx.annotationSuggestionPh': '建议改写的英文表述（可选）…',
+    'fx.annotationQuote': '选中原文',
+    'fx.annotationSection': '章节',
+    'fx.annotationLine': '行号',
+    'fx.annotationSave': '保存',
+    'fx.annotationSaving': '保存中…',
+    'fx.annotationSaved': '标注已保存',
+    'fx.annotationDeleted': '标注已删除',
+    'fx.annotationDelete': '删除',
+    'fx.annotationCancel': '取消',
+    'fx.annotationDeleteConfirm': '确定删除这条标注？此操作不可撤销。',
+    'fx.annotationClose': '关闭',
+    'fx.annotationJump': '跳转',
+    'fx.annotationEdit': '编辑',
+    'fx.annotationExport': '导出修改单',
+    'fx.annotationExportTitle': '导出标注修改单',
+    'fx.annotationExportFormat': '导出格式',
+    'fx.annotationExportMd': 'Markdown（.md）',
+    'fx.annotationExportTxt': '纯文本（.txt）',
+    'fx.annotationExportDo': '导出',
+    'fx.annotationExporting': '导出中…',
+    'fx.annotationExportPath': '已导出到',
+    'fx.annotationExportPreview': '内容预览',
+    'fx.annotationExportCount': '共 {n} 条标注',
+    'fx.annotationExportFailed': '导出失败：{message}',
+    'fx.annotationCopyPath': '复制路径',
+    'fx.annotationLoadFailed': '标注加载失败：{message}',
+    'fx.annotationSaveFailed': '保存失败：{message}',
+    'fx.annotationDeleteFailed': '删除失败：{message}',
+    'fx.annotationMissingBlock': '未能定位到选中文字所在段落',
+    'fx.annotationNoProject': '请先打开论文工程',
+    'fx.annotationNoQuote': '请填写原文引用',
+    'fx.annotationNoteRequired': '请填写“问题 / 想法”，或至少填写“修改建议”',
+    'fx.annotationPanelCount': '{n} 条',
+    'fx.annotationGroupUntitled': '未归入章节',
+    'fx.annotationJumpMissing': '找不到对应段落（论文可能已修改）',
+    'fx.annotationSavedToast': '标注已保存',
+    'fx.annotationAutoSavedToast': '已自动保存修改的标注',
+    'fx.annotationHint': '标注保存在工程的 .paperread/annotations.json',
+    'fx.annotationBilingualLabel': '原文与中英对照（可直接划词翻译 / 选中给 AI 提问）',
+    'fx.annotationNoZhYet': '该段暂未翻译',
+    'fx.annotationTranslateBlock': '翻译此段',
+    'fx.annotationTranslatingBlock': '翻译中…',
+    'fx.annotationEditQuoteToggle': '自定义引用摘录',
+    'fx.annotationOpenChat': 'AI 对话',
+    'fx.annotationOpenChatTip': '打开右侧 AI 对话，可直接结合本段或划选内容提问',
+    'fx.annotationStash': '收起暂存',
+    'fx.annotationStashTip': '点击空白处或此按钮可将标注收起到侧边栏，方便翻阅正文其他位置',
+    'fx.annotationStashedToast': '已收起到侧边栏，点击侧边「暂存标注」或段落标记可随时恢复',
+    'fx.annotationStashTabLabel': '暂存标注',
+    'fx.annotationStashTabTip': '点击重新展开已收起的标注草稿',
+    'fx.annotationStashJumpTip': '定位到该暂存标注所在段落',
+    'fx.annotationInDocStashed': '此处有已收起的标注草稿 · 点击展开',
+    'fx.annotationStashConflictTitle': '最多只能收起 1 处暂存标注',
+    'fx.annotationStashConflictMsg': '当前已有 1 条暂存标注（{loc}），无法同时收起第二处。请选择如何处理原暂存：',
+    'fx.annotationStashSaveOldAndStash': '保存原暂存并收起当前',
+    'fx.annotationStashDiscardOldAndStash': '覆盖原暂存',
+    'fx.annotationStashKeepEditing': '继续编辑当前',
+    'fx.annotationUnsavedBadge': '未保存',
+    'fx.annotationCloseAutoSaveTip': '关闭（如有修改将自动保存）',
+    'fx.annotationSentenceTitle': '单句批注',
+    'fx.annotationSentenceEditTitle': '编辑单句批注',
+    'fx.annotationSentenceBadge': '单句',
+    'fx.annotationSentenceLabel': '目标单句（中英对照 · 可直接划词翻译 / 给 AI 提问）',
+    'fx.annotationShowParagraphCtx': '查看所属整段上下文',
+    'fx.annotationHideParagraphCtx': '收起整段上下文',
+    'fx.ctxSentenceAnnotate': '单句批注',
+    'fx.ctxSentenceEditAnnotate': '编辑此句批注',
+    'fx.ctxParagraphAnnotate': '整段批注',
+    'fx.ctxSelectionAnnotate': '批注选中内容',
+    'fx.ctxAskAiSentence': '用 AI 讨论此句',
+    'fx.ctxCopySentence': '复制此句',
+    'fx.ctxCopySelection': '复制选中内容',
+    // --- AI review reply + approval + live sync ---------------------------------
+    'fx.aiCopyPrompt': '复制 AI 审阅指令',
+    'fx.aiCopyPromptTip': '复制一段可直接粘贴给外部 AI 工具的指令，无需手动导出文件',
+    'fx.aiPromptCopied': '已复制给 AI 的审阅指令（外部 AI 修改后软件会自动同步）',
+    'fx.aiPendingBadge': '待审 {n}',
+    'fx.aiStatusOpen': '待 AI 回复',
+    'fx.aiStatusFollowUp': '待重改（第 {n} 轮）',
+    'fx.aiStatusRepliedMod': '待审批 · 建议修改',
+    'fx.aiStatusRepliedDec': '待审批 · 建议保留',
+    'fx.aiStatusApplied': '✓ 已合入正文',
+    'fx.aiStatusRejected': '已处理',
+    'fx.aiViewModified': '修改后',
+    'fx.aiViewDiff': '修改对比',
+    'fx.aiViewOriginal': '显示原文',
+    'fx.aiModifiedHeader': '修改后正文（中英对照 · 可划词翻译 / 给 AI 提问）',
+    'fx.aiDiffHeader': '修改对比（红删 / 绿增）',
+    'fx.aiOriginalHeader': '原始正文（中英对照 · 可划词翻译 / 给 AI 提问）',
+    'fx.aiTranslatingProposed': '正在生成修改后译文…',
+    'fx.aiFollowUpHint': '修改上方「问题 / 想法」并保存后，将自动标为待 AI 重改。',
+    'fx.aiHoverApproveBtn': '点击审批',
+    'fx.aiHoverViewBtn': '查看回复',
+    'fx.aiHoverAppliedBtn': '查看 / 撤回',
+    'fx.aiHoverFollowUpBtn': '待重改 · 编辑',
+    'fx.aiCardTitle': 'AI 审阅回复',
+    'fx.aiDecisionModified': 'AI 建议修改',
+    'fx.aiDecisionDeclined': 'AI 建议保留原文',
+    'fx.aiDecisionClarify': 'AI 需要确认',
+    'fx.aiDiffLabel': 'LaTeX 修改对比（红删 / 绿增）',
+    'fx.aiEditProposal': '微调修改稿',
+    'fx.aiApproveBtn': '✓ 认可并合入正文',
+    'fx.aiApproving': '合入中…',
+    'fx.aiRejectReopenBtn': '退回重改',
+    'fx.aiRejectCloseBtn': '不采纳',
+    'fx.aiAcceptDeclineBtn': '认可说明（标记已处理）',
+    'fx.aiRevertBtn': '↩ 撤回此条修改',
+    'fx.aiReverting': '撤回中…',
+    'fx.aiAppliedToast': '已审批并合入正文（原稿已自动备份至 .paperread/originals/）',
+    'fx.aiRevertedToast': '已撤回该条修改，正文已恢复并刷新',
+    'fx.aiRejectedToast': '已标记为不采纳',
+    'fx.aiReopenedToast': '已退回为待 AI 回复状态',
+    'fx.aiApplyFailed': '合入正文失败：{message}',
+    'fx.aiRevertFailed': '撤回修改失败：{message}',
+    'fx.aiLiveNewReplies': '检测到 AI 已回复 {n} 条批注，可点击查看并打勾审批',
+    'fx.aiLiveTexReloaded': '检测到论文源文件变动，已自动刷新正文',
+    'fx.aiInDocRepliedMod': '✦ AI 已回复（建议修改）· 点击查看并 ✓ 审批',
+    'fx.aiInDocRepliedDec': '✦ AI 已回复（建议保留原文）· 点击查看理由',
+    'fx.aiInDocApplied': '✓ 已审批合入正文 · 点击查看或撤回',
+    'fx.aiBackupNotice': '修改前原稿已永久留底：{path}',
+    'fx.aiReviewViewBtn': '查看 / 审批',
+    'fx.aiQuickApproveBtn': '✓ 采纳合入',
+    'fx.aiHistoryLabel': '上一轮 AI 回复',
+    'fx.finalizeBtn': '定稿清痕',
+    'fx.finalizeBtnReady': '✓ 定稿清痕',
+    'fx.finalizeBtnTip': '确认全篇无待审批/待修改条目后，归档本轮修改痕迹并恢复清爽阅读界面',
+    'fx.finalizeTitle': '定稿清痕 · 恢复清爽阅读界面',
+    'fx.finalizeBlockedTitle': '当前还有未完成决策的批注，暂不可定稿清痕',
+    'fx.finalizeBlockedDesc': '请先处理完所有待审批或待 AI 修改的条目，确保全篇没有待决事项后再执行清痕。',
+    'fx.finalizeStatReplied': '待你审批并入正文的 AI 回复',
+    'fx.finalizeStatOpen': '待 AI 处理 / 退回重改的批注',
+    'fx.finalizeStatApplied': '已审批合入正文的条目',
+    'fx.finalizeGoReview': '查看未完成批注',
+    'fx.finalizeReadyTitle': '全篇已无待决事项，可以定稿清痕',
+    'fx.finalizeReadyBullet1': '已审批的 {n} 条修改均已写入当前 .tex 正式正文，清痕后将立即刷新重载最新正文与译文。',
+    'fx.finalizeReadyBullet2': '本轮批注与 AI 审阅记录会自动归档至 .paperread/archive/，最原始初稿备份（.paperread/originals/）永久保留不动。',
+    'fx.finalizeReadyBullet3': '页面中的绿色修改标记、黄色段落底色与右侧批注角标将全部清除，恢复到最清爽的阅读状态。',
+    'fx.finalizeConfirmBtn': '✓ 确认定稿并恢复清爽界面',
+    'fx.finalizeWorking': '正在归档定稿并刷新正文…',
+    'fx.finalizeDoneToast': '已定稿归档 {n} 条记录，正文已同步并恢复清爽界面',
+    'fx.finalizeCleanToast': '当前页面已是最清爽状态',
+    'fx.finalizeFailed': '定稿清痕失败：{message}',
+    'fx.manualEditBtn': '✎ 微调修改稿',
+    'fx.manualEditClose': '收起微调',
+    'fx.manualEditLoading': '正在读取 .tex 原文…',
+    'fx.manualEditPlaceholder': '直接修改这句/这段的 LaTeX 正文…',
+    'fx.manualEditHint': '直接修改 .tex 原文并合入正文（自动留底原稿，支持随时撤回）',
+    'fx.manualEditApplyBtn': '✓ 应用微调并合入正文',
+    'fx.manualEditResetBtn': '还原',
+    'fx.manualEditHeader': '手动微调后预览（中英对照 · 可划词翻译）',
+    'fx.manualEditAppliedToast': '已将手动微调合入正文（原稿已留底，支持撤回）',
+    // --- diff -------------------------------------------------------------------
+    'fx.diffSource': '原始版本',
+    'fx.diffCompareHead': '与 HEAD 比较',
+    'fx.diffCommits': 'Git 历史提交',
+    'fx.diffProjectFiles': '项目内 tex 文件',
+    'fx.diffStart': '开始对比',
+    'fx.diffBuilding': '对比中…',
+    'fx.diffFailed': '对比失败：{message}',
+    'fx.diffNotRepo': '当前项目不是 Git 仓库，请改选“项目内 tex 文件”作为原始版本。',
+    'fx.diffSummary': '修改 {mod} 句 · 新增 {add} 句 · 删除 {del} 句',
+    'fx.diffMod': '修改',
+    'fx.diffAdd': '新增',
+    'fx.diffDel': '删除',
+    'fx.diffSections': '章节变更',
+    'fx.diffDeleted': '删除的句子',
+    'fx.diffDeletedCount': '{n} 句',
+    'fx.diffOnlyChanges': '只显示改动段落',
+    'fx.diffOnlyChangesTip': '折叠没有改动的段落，只看有变化的段落',
+    'fx.diffHideDeleted': '仅看改后内容（隐藏删除）',
+    'fx.diffHideDeletedTip': '隐藏删除的句子和删除词，修改句只显示改后文本（可与“只显示改动段落”叠加）',
+    'fx.diffOriginalLabel': '原文件',
+    'fx.diffNewLabel': '新文件（当前 main.tex）',
+    'fx.diffSourceLabel': '对比基准',
+    'fx.diffBranch': '分支',
+    'fx.diffDirty': '工作区有未提交修改',
+    'fx.diffNoCommits': '没有可用的历史提交',
+    'fx.diffSelectSource': '请选择原始版本',
+    'fx.diffNoChange': '与原始版本没有差异',
+    'fx.diffCollapse': '折叠',
+    'fx.diffExpand': '展开',
+    'fx.diffJump': '定位',
+    'fx.diffLoadingCommits': '正在读取 Git 历史…',
+    'fx.diffLogFailed': '读取 Git 历史失败：{message}',
+    'fx.diffOldFileHint': '原文件 = 所选历史版本，新文件 = 当前 main.tex（只对比论文正文文件）',
+    'fx.diffHeadShort': 'HEAD（最近提交）',
+    'fx.diffDirtyWarn': '工作区有未提交修改，对比结果可能包含未保存内容',
+    'fx.diffSectionChip': '{title}  ~{mod} +{add} -{del}',
+    'fx.diffNotBuilt': '选择原始版本后点击“开始对比”',
+    'fx.diffChipJump': '点击定位到该章节',
+    'fx.diffSectionRoot': '正文前',
+    'fx.diffDeletedEmpty': '没有删除的句子',
+    'fx.diffOldContentOnly': '只在旧版本中存在的句子',
+    // --- settings ---------------------------------------------------------------
+    'fx.settings': '设置',
+    'fx.settingsTitle': 'PaperRead 设置',
+    'fx.settingsModel': '模型',
+    'fx.settingsModelNote': '模型名',
+    'fx.settingsModelHint': '模型名',
+    'fx.settingsApiBase': 'API 地址',
+    'fx.settingsApiBaseNote': 'OpenAI 兼容接口地址',
+    'fx.settingsApiBaseHint': 'OpenAI 兼容接口地址',
+    'fx.settingsConcurrency': '并发数',
+    'fx.settingsConcurrencyNote': '同时请求的段落批次数，1–8',
+    'fx.settingsConcurrencyHint': '同时请求的段落批次数，1–8',
+    'fx.settingsGlossary': '术语表',
+    'fx.settingsGlossaryNote': '附加到翻译提示词，不改动论文文件',
+    'fx.settingsGlossaryPh': '每行“英文=中文”，例如：model predictive control=模型预测控制',
+    'fx.settingsGlossaryHint': '附加到翻译提示词，不改动论文文件',
+    'fx.settingsApiKey': 'API Key',
+    'fx.settingsApiKeyNote': '留空自动读取环境变量 DEEPSEEK_API_KEY',
+    'fx.settingsApiKeyPh': '输入 API Key（留空则自动读取环境变量）',
+    'fx.settingsApiKeyStoredPh': '已手动配置（输入新 Key 覆盖，或点清除改用环境变量）',
+    'fx.settingsApiKeyClear': '清除',
+    'fx.settingsApiKeyShow': '显示 API Key',
+    'fx.settingsApiKeyHide': '隐藏 API Key',
+    'fx.settingsKeyPresent': '已配置',
+    'fx.settingsKeyMissing': '未配置',
+    'fx.settingsKeySource': '来源：{source}',
+    'fx.settingsKeySourceEnv': '环境变量',
+    'fx.settingsKeySourceSettings': '手动填写',
+    'fx.settingsKeyEnvHint': '留空时自动读取环境变量 DEEPSEEK_API_KEY。',
+    'fx.settingsKeyNeverShown': '',
+    'fx.settingsRefreshHint': '',
+    'fx.settingsSave': '保存',
+    'fx.settingsSaving': '保存中…',
+    'fx.settingsSaved': '设置已保存',
+    'fx.settingsSaveFailed': '保存失败：{message}',
+    'fx.settingsLoadFailed': '读取设置失败：{message}',
+    'fx.settingsClose': '关闭',
+    'fx.settingsSaveHint': '配置保存于 ~/.paperread/settings.json',
+    'fx.settingsReadingSwitches': '阅读与翻译开关',
+    'fx.settingsNeedModule': '设置模块未就绪，请刷新页面后重试。',
+    // --- shared -----------------------------------------------------------------
+    'fx.loading': '加载中…',
+    'fx.processing': '处理中…',
+    'fx.failed': '失败',
+    'fx.retry': '重试',
+    'fx.close': '关闭',
+    'fx.jump': '跳转',
+    'fx.copy': '复制',
+    'fx.copied': '已复制',
+    'fx.copyPath': '复制路径',
+    'fx.copiedPath': '已复制路径',
+    'fx.copyFailed': '复制失败，请手动选择复制',
+    'fx.unknown': '未知',
+    'fx.none': '无',
+    'fx.jobCancel': '取消',
+    'fx.jobRunning': '运行中',
+    'fx.notAvailable': '暂不可用',
+    'fx.needProject': '请先打开论文工程',
+    'fx.needDoc': '请先打开论文正文',
+    'fx.refreshHint': '若界面未更新，请刷新页面。',
+    'fx.optional': '可选',
+    'fx.itemCount': '{n} 条',
+    // --- ROUND2: selection translation from the document model ------------------
+    'fx.selectionWhole': '整句译文',
+    'fx.selectionWholeTip': '选中内容在句子中间，已翻译整句并保留公式',
+    'fx.selectionMulti': '共 {n} 句译文',
+    'fx.selectionModel': '公式已按原文重建',
+    'fx.selectionFallback': '未匹配到文档句子，使用纯文本翻译',
+    'fx.selectionSentenceN': '第 {n} 句',
+    'fx.selectionEmptyMapped': '没有可翻译的句子',
+    'fx.selectionTruncated': '选择过长，只翻译前 {n} 句',
+    'fx.wordCountEn': '已选 {words} 词 · {chars} 字符',
+    'fx.wordCountZh': '已选 {zh} 字 · {chars} 字符',
+    'fx.wordCountMix': '已选 {total} 词/字（{words} 词 + {zh} 字）',
+    'fx.wordCountChars': '已选 {chars} 字符',
+    // --- usage stats & activity heatmap -----------------------------------------
+    'fx.statsTitle': '统计',
+    'fx.statsTabToday': '今日',
+    'fx.statsTabMonth': '本月',
+    'fx.statsTabAll': '全部',
+    'fx.statsTodayLabel': '今日论文时间',
+    'fx.statsMonthLabel': '本月论文时间',
+    'fx.statsAllLabel': '累计论文时间',
+    'fx.statsRuleTip': '仅在 PaperRead 处于桌面可见前台且活跃时计入；最小化或切到后台不计时',
+    'fx.statsHour': '小时',
+    'fx.statsMin': '分钟',
+    'fx.statsSec': '秒',
+    'fx.statsSubToday': '已合入修改 {patches} 条 · 新增批注 {notes} 条',
+    'fx.statsSubPeriod': '活跃 {days} 天 · 已合入修改 {patches} 条 · 新增批注 {notes} 条',
+    'fx.statsActivityTitle': '使用活动',
+    'fx.statsActivitySummary': '最近一年 · 活跃 {active} 天 · 当前连续 {cur} 天 · 最长连续 {max} 天',
+    'fx.statsToolbarBtn': '今日 {time}',
+    'fx.statsToolbarEmpty': '统计',
+    'fx.statsToolbarTip': '查看今日与近一年论文写作/润色统计',
+    'fx.statsNoActivity': '无记录',
+    'fx.statsMonthSuffix': '月',
+    'fx.statsHourlyTitle': '24 小时时段分布',
+    'fx.statsHourlyPeak': '高峰 {range} · {time}',
+    'fx.statsHourlyEmpty': '暂无时段记录',
+    'fx.statsPopDuration': '改论文时长',
+    'fx.statsPopHourlyDuration': '时段时长',
+    'fx.statsDateFmt': '{y}年{m}月{d}日',
+    // --- ROUND2: diff "hide deleted" view ---------------------------------------
+    'fx.diffAccepted': '改后视图',
+    'fx.diffDeletedHiddenHint': '“仅看改后内容”模式已隐藏删除内容',
+    // --- ROUND2: right-side AI chat panel ---------------------------------------
+    'fx.chat': '对话',
+    'fx.chatTitle': '论文对话',
+    'fx.chatSubtitle': '基于论文上下文回答',
+    'fx.chatOpen': '打开 AI 对话',
+    'fx.chatClose': '关闭对话',
+    'fx.chatClear': '清空对话',
+    'fx.chatClearConfirm': '清空当前文档的对话记录？',
+    'fx.chatClearConfirmShort': '确认清空？',
+    'fx.chatSend': '发送',
+    'fx.chatStop': '停止',
+    'fx.chatInputPh': '就论文内容提问…（Enter 发送，Shift+Enter 换行）',
+    'fx.chatModel': '模型',
+    'fx.chatModelLoading': '读取模型列表…',
+    'fx.chatThinking': '思考中…',
+    'fx.chatStreaming': '生成中…',
+    'fx.chatWaiting': '等待响应…',
+    'fx.chatEmpty': '向 AI 提问论文中的问题；在正文中选中片段会自动作为上下文。',
+    'fx.chatEmptyExample': '例如：解释选中的这段 / 这个公式的含义 / 本节方法的局限。',
+    'fx.chatError': '对话失败：{message}',
+    'fx.chatErrorNoKey': '未检测到 DEEPSEEK_API_KEY，请在系统环境变量中设置后刷新页面。',
+    'fx.chatErrorHttp': '对话服务返回错误：{message}',
+    'fx.chatErrorNetwork': '网络错误，请检查连接后重试。',
+    'fx.chatRetry': '重试',
+    'fx.chatStopped': '已停止生成',
+    'fx.chatCleared': '对话已清空',
+    'fx.chatHistoryPerDoc': '对话按文档保存',
+    'fx.chatHistorySwitched': '已切换到该文档的对话记录',
+    'fx.chatContext': '上下文',
+    'fx.chatContextSelection': '选中片段',
+    'fx.chatContextSection': '当前小节',
+    'fx.chatContextPaper': '论文',
+    'fx.chatContextRemove': '移除',
+    'fx.chatContextLine': '第 {n} 行',
+    'fx.chatContextNone': '未选中正文内容',
+    'fx.chatContextHint': '在正文中选择文字可加入上下文',
+    'fx.chatContextRemoved': '已移除选中上下文',
+    'fx.chatSectionChip': '小节：{text}',
+    'fx.chatSelectionChip': '上下文：{text}',
+    'fx.chatContextChipTitle': '发送时自动附带当前选中片段与小节',
+    'fx.chatExpandContext': '展开上下文',
+    'fx.chatCollapseContext': '收起上下文',
+    'fx.chatModelSaveFailed': '保存模型设置失败：{message}',
+    'fx.chatYou': '我',
+    'fx.chatAI': 'AI',
+    'fx.chatCopy': '复制',
+    'fx.chatCopied': '已复制',
+    'fx.chatNeedProject': '请先打开论文工程',
+    'fx.chatKeyMissingBanner': '未配置 API Key，无法对话',
+    'fx.chatNoModels': '没有可用模型',
+    'fx.chatSelectModel': '选择模型',
+    'fx.chatScrollBottom': '回到底部',
+    'fx.chatAssistantError': '生成失败',
+    'fx.chatUsageTokens': '{n} tokens',
+    // --- ROUND3: minimal selection popup / word dictionary ---------------------
+    'fx.dictLoading': '查询中…',
+    // --- ROUND3: settings font-size steppers -----------------------------------
+    'fx.settingsFonts': '字号',
+    'fx.settingsReaderFont': '正文字号',
+    'fx.settingsUiFont': '界面字号',
+    'fx.settingsReaderFontHint': '论文正文、译文、图表题注的字号（12–24 px），即时生效',
+    'fx.settingsUiFontHint': '工具栏、目录、标注与对话等界面文字字号（12–18 px）',
+    'fx.fontPx': '{n} px',
+    'fx.fontDecrease': '减小',
+    'fx.fontIncrease': '增大',
+    'fx.fontReset': '恢复默认',
+    // --- ROUND3: chat privacy (memory only) ------------------------------------
+    'fx.chatNoPersist': '对话仅保存在内存中，关闭面板或切换文档即清空',
+    'fx.chatClearedOnSwitch': '已切换文档，对话已清空',
+    // --- ROUND4: VS Code Codex/Copilot-style chat panel ------------------------
+    'fx.chatNew': '新对话',
+    'fx.chatTodayAt': '今天 {time}',
+    'fx.chatProcessed': '已处理 {n} 秒',
+    'fx.chatResponding': '正在响应…',
+    'fx.chatEmptySubtitle': '在正文中选中片段会自动作为上下文',
+    'fx.chatSuggestion1': '解释选中的片段',
+    'fx.chatSuggestion2': '这个公式的含义',
+    'fx.chatSuggestion3': '本节方法的局限',
+    'fx.chatContextChip': '上下文：选中片段 · {text}',
+  };
+
+  var EN = {
+    // --- translation controller -------------------------------------------------
+    'fx.translateFull': 'Translate all',
+    'fx.translateSection': 'Translate section',
+    'fx.cancelTranslate': 'Cancel translation',
+    'fx.translateProgress': 'Translation progress',
+    'fx.translating': 'Translating…',
+    'fx.translateDone': 'Translation finished',
+    'fx.translateCancelled': 'Translation cancelled',
+    'fx.translateFailed': 'Translation failed',
+    'fx.translateErrors': '{n} sentence(s) failed',
+    'fx.translateRetryFailed': 'Click to retry {n} failed sentence(s)',
+    'fx.translateRetryingFailed': 'Retrying {n} failed sentence(s)…',
+    'fx.translateClickRetry': 'Click to retry translation',
+    'fx.cacheHits': '{n} cache hit(s)',
+    'fx.cacheHitsShort': 'Cached {n}',
+    'fx.showZh': 'Bilingual',
+    'fx.showZhTip': 'Show Chinese translation under each English paragraph',
+    'fx.sentenceHover': 'Sentence align',
+    'fx.sentenceHoverTip': 'Hover an English sentence to highlight its Chinese counterpart',
+    'fx.sentenceEnabled': 'Sentence align on: hovering a sentence highlights its counterpart',
+    'fx.sentenceDisabled': 'Sentence align off: hover highlighting disabled',
+    'fx.selectionTranslate': 'Selection translate',
+    'fx.selectionTranslateTip': 'Select an English sentence to see a Chinese translation',
+    'fx.autoTranslate': 'Auto translate',
+    'fx.autoTranslateTip': 'Start translating the whole paper when a project opens (fast when cached)',
+    'fx.noActiveSection': 'No visible section',
+    'fx.nothingToTranslate': 'No sentences to translate',
+    'fx.translateUnavailable': 'Translation service unavailable',
+    'fx.retranslate': 'Translate again',
+    'fx.translateStarted': 'Translation started: {scope}',
+    'fx.scopeAll': 'whole paper, {n} sentences',
+    'fx.scopeSection': 'this section, {n} sentences',
+    'fx.unitsCount': '{n} sentences',
+    'fx.emptyZh': '(no translation yet)',
+    'fx.translateNeedsDoc': 'Open a paper project first',
+    'fx.translateNoKey': 'DEEPSEEK_API_KEY was not found. Set it in the system environment variables, then refresh the page.',
+    'fx.translateModuleMissing': 'Translation module is not ready. Refresh the page and retry.',
+    'fx.translateHttp': 'Translation service error: {message}',
+    'fx.translatePartial': '{done}/{total} done, {failed} failed',
+    'fx.translateJobIdle': 'Translation not started',
+    'fx.translateCancelFailed': 'Cancel failed: {message}',
+    'fx.translateFailedRetryHint': 'Click “Translate all” later to retry; finished sentences are served from cache.',
+    'fx.zhOn': 'Translation',
+    'fx.zhOff': 'Translation hidden',
+    'fx.toggleOn': 'on',
+    'fx.toggleOff': 'off',
+    'fx.autoTranslateRan': 'Translation started automatically',
+    // --- selection translate ---------------------------------------------------
+    'fx.selectionTitle': 'Selection translation',
+    'fx.selectionLoading': 'Translating…',
+    'fx.selectionFailed': 'Selection translation failed: {message}',
+    'fx.selectionTooShort': 'Select at least 2 English characters',
+    'fx.selectionNotEnglish': 'Selection does not contain English text',
+    'fx.selectionContext': 'Context',
+    'fx.selectionAnnotate': 'Annotate selection',
+    'fx.selectionCached': 'cached',
+    'fx.selectionHint': 'Select an English sentence to translate it',
+    'fx.selectionClose': 'Close',
+    'fx.selectionOutside': 'Select English text inside the reading pane',
+    'fx.selectionDomainHint': 'control science terminology',
+    // --- annotations ------------------------------------------------------------
+    'fx.annotationBadge': 'Notes {n}',
+    'fx.annotationPanel': 'Notes',
+    'fx.annotationPanelTitle': 'Annotations',
+    'fx.annotationEmpty': 'No annotations yet. Select a paragraph or use the gutter button to add one.',
+    'fx.annotationEmptyHint': 'Select an English sentence and click “Annotate selection”, or use the paragraph gutter button.',
+    'fx.annotationEditorTitle': 'Add annotation',
+    'fx.annotationEditTitle': 'Edit annotation',
+    'fx.annotationNote': 'Question / thought',
+    'fx.annotationNotePh': 'What is unclear or should be changed?',
+    'fx.annotationClearNote': 'Clear',
+    'fx.annotationClearNoteTip': 'Clear the current "Question / thought" text to write new feedback for another round',
+    'fx.annotationPaneEn': 'English',
+    'fx.annotationPaneZh': 'Chinese',
+    'fx.annotationSuggestion': 'Suggested rewrite',
+    'fx.annotationSuggestionPh': 'Suggested English wording (optional)…',
+    'fx.annotationQuote': 'Quoted original',
+    'fx.annotationSection': 'Section',
+    'fx.annotationLine': 'Line',
+    'fx.annotationSave': 'Save',
+    'fx.annotationSaving': 'Saving…',
+    'fx.annotationSaved': 'Annotation saved',
+    'fx.annotationDeleted': 'Annotation deleted',
+    'fx.annotationDelete': 'Delete',
+    'fx.annotationCancel': 'Cancel',
+    'fx.annotationDeleteConfirm': 'Delete this annotation? This cannot be undone.',
+    'fx.annotationClose': 'Close',
+    'fx.annotationJump': 'Go to',
+    'fx.annotationEdit': 'Edit',
+    'fx.annotationExport': 'Export review',
+    'fx.annotationExportTitle': 'Export annotations',
+    'fx.annotationExportFormat': 'Format',
+    'fx.annotationExportMd': 'Markdown (.md)',
+    'fx.annotationExportTxt': 'Plain text (.txt)',
+    'fx.annotationExportDo': 'Export',
+    'fx.annotationExporting': 'Exporting…',
+    'fx.annotationExportPath': 'Saved to',
+    'fx.annotationExportPreview': 'Preview',
+    'fx.annotationExportCount': '{n} annotation(s)',
+    'fx.annotationExportFailed': 'Export failed: {message}',
+    'fx.annotationCopyPath': 'Copy path',
+    'fx.annotationLoadFailed': 'Could not load annotations: {message}',
+    'fx.annotationSaveFailed': 'Save failed: {message}',
+    'fx.annotationDeleteFailed': 'Delete failed: {message}',
+    'fx.annotationMissingBlock': 'Could not locate the paragraph of the selected text',
+    'fx.annotationNoProject': 'Open a paper project first',
+    'fx.annotationNoQuote': 'Quote text is required',
+    'fx.annotationNoteRequired': 'Fill in the question/thought, or at least the suggested rewrite',
+    'fx.annotationPanelCount': '{n}',
+    'fx.annotationGroupUntitled': 'No section',
+    'fx.annotationJumpMissing': 'Paragraph not found (the paper may have changed)',
+    'fx.annotationSavedToast': 'Annotation saved',
+    'fx.annotationAutoSavedToast': 'Changes auto-saved',
+    'fx.annotationHint': 'Annotations are stored in .paperread/annotations.json',
+    'fx.annotationBilingualLabel': 'Original & bilingual comparison (select words to translate or ask AI)',
+    'fx.annotationNoZhYet': 'Not translated yet',
+    'fx.annotationTranslateBlock': 'Translate paragraph',
+    'fx.annotationTranslatingBlock': 'Translating…',
+    'fx.annotationEditQuoteToggle': 'Edit quote excerpt',
+    'fx.annotationOpenChat': 'AI Chat',
+    'fx.annotationOpenChatTip': 'Open the right-side AI chat panel alongside this editor',
+    'fx.annotationStash': 'Stash to side',
+    'fx.annotationStashTip': 'Click outside or here to dock this draft to the side while reading elsewhere',
+    'fx.annotationStashedToast': 'Stashed to side tab. Click the tab or paragraph badge to resume.',
+    'fx.annotationStashTabLabel': 'Stashed Note',
+    'fx.annotationStashTabTip': 'Click to reopen the stashed annotation draft',
+    'fx.annotationStashJumpTip': 'Scroll to the stashed paragraph',
+    'fx.annotationInDocStashed': 'Stashed annotation draft here · Click to expand',
+    'fx.annotationStashConflictTitle': 'Only 1 stashed annotation allowed',
+    'fx.annotationStashConflictMsg': 'You already have a stashed draft ({loc}). Choose how to handle it:',
+    'fx.annotationStashSaveOldAndStash': 'Save old & stash current',
+    'fx.annotationStashDiscardOldAndStash': 'Replace old stash',
+    'fx.annotationStashKeepEditing': 'Keep editing',
+    'fx.annotationUnsavedBadge': 'Unsaved',
+    'fx.annotationCloseAutoSaveTip': 'Close (auto-saves changes)',
+    'fx.annotationSentenceTitle': 'Sentence annotation',
+    'fx.annotationSentenceEditTitle': 'Edit sentence annotation',
+    'fx.annotationSentenceBadge': 'Sentence',
+    'fx.annotationSentenceLabel': 'Target sentence (EN/ZH · select words to translate or ask AI)',
+    'fx.annotationShowParagraphCtx': 'Show full paragraph context',
+    'fx.annotationHideParagraphCtx': 'Hide paragraph context',
+    'fx.ctxSentenceAnnotate': 'Annotate this sentence',
+    'fx.ctxSentenceEditAnnotate': 'Edit sentence annotation',
+    'fx.ctxParagraphAnnotate': 'Annotate whole paragraph',
+    'fx.ctxSelectionAnnotate': 'Annotate selection',
+    'fx.ctxAskAiSentence': 'Ask AI about this sentence',
+    'fx.ctxCopySentence': 'Copy sentence',
+    'fx.ctxCopySelection': 'Copy selection',
+    // --- AI review reply + approval + live sync ---------------------------------
+    'fx.aiCopyPrompt': 'Copy AI prompt',
+    'fx.aiCopyPromptTip': 'Copy a ready-to-paste prompt for your external AI tool (no manual export needed)',
+    'fx.aiPromptCopied': 'AI review prompt copied (PaperRead auto-syncs when AI replies)',
+    'fx.aiPendingBadge': '{n} to review',
+    'fx.aiStatusOpen': 'Awaiting AI',
+    'fx.aiStatusFollowUp': 'Revise (Round {n})',
+    'fx.aiStatusRepliedMod': 'AI proposed edit',
+    'fx.aiStatusRepliedDec': 'AI kept original',
+    'fx.aiStatusApplied': '✓ Applied',
+    'fx.aiStatusRejected': 'Resolved',
+    'fx.aiViewModified': 'Revised',
+    'fx.aiViewDiff': 'Diff',
+    'fx.aiViewOriginal': 'Original',
+    'fx.aiModifiedHeader': 'Revised text (EN/ZH · select words to translate or ask AI)',
+    'fx.aiDiffHeader': 'Revision diff (red removed / green added)',
+    'fx.aiOriginalHeader': 'Original text (EN/ZH · select words to translate or ask AI)',
+    'fx.aiTranslatingProposed': 'Translating revised text…',
+    'fx.aiFollowUpHint': 'Edit your note above and save to automatically send back for another AI revision.',
+    'fx.aiHoverApproveBtn': 'Review & Approve',
+    'fx.aiHoverViewBtn': 'View reply',
+    'fx.aiHoverAppliedBtn': 'View / Revert',
+    'fx.aiHoverFollowUpBtn': 'Follow-up · Edit',
+    'fx.aiCardTitle': 'AI Review Reply',
+    'fx.aiDecisionModified': 'Proposed edit',
+    'fx.aiDecisionDeclined': 'Kept original',
+    'fx.aiDecisionClarify': 'Needs clarification',
+    'fx.aiDiffLabel': 'LaTeX diff (red removed / green added)',
+    'fx.aiEditProposal': 'Tweak proposed LaTeX',
+    'fx.aiApproveBtn': '✓ Approve & apply to manuscript',
+    'fx.aiApproving': 'Applying…',
+    'fx.aiRejectReopenBtn': 'Ask AI to revise',
+    'fx.aiRejectCloseBtn': 'Dismiss',
+    'fx.aiAcceptDeclineBtn': 'Acknowledge reply',
+    'fx.aiRevertBtn': '↩ Revert change',
+    'fx.aiReverting': 'Reverting…',
+    'fx.aiAppliedToast': 'Approved and applied (original backed up under .paperread/originals/)',
+    'fx.aiRevertedToast': 'Reverted change and reloaded manuscript',
+    'fx.aiRejectedToast': 'Proposal dismissed',
+    'fx.aiReopenedToast': 'Reopened for another AI reply',
+    'fx.aiApplyFailed': 'Apply failed: {message}',
+    'fx.aiRevertFailed': 'Revert failed: {message}',
+    'fx.aiLiveNewReplies': 'AI replied to {n} annotation(s) — click to review & approve',
+    'fx.aiLiveTexReloaded': 'Source file updated on disk — document reloaded',
+    'fx.aiInDocRepliedMod': '✦ AI replied (proposed edit) · Click to review & approve',
+    'fx.aiInDocRepliedDec': '✦ AI replied (kept original) · Click to read explanation',
+    'fx.aiInDocApplied': '✓ Approved & applied · Click to view or revert',
+    'fx.aiBackupNotice': 'Original backup preserved at: {path}',
+    'fx.aiReviewViewBtn': 'Review',
+    'fx.aiQuickApproveBtn': '✓ Approve',
+    'fx.aiHistoryLabel': 'Previous AI reply',
+    'fx.finalizeBtn': 'Finalize & Clean',
+    'fx.finalizeBtnReady': '✓ Finalize & Clean',
+    'fx.finalizeBtnTip': 'When no pending decisions remain, archive this round and restore the clean reading view',
+    'fx.finalizeTitle': 'Finalize Round & Restore Clean View',
+    'fx.finalizeBlockedTitle': 'Pending annotations remain — cannot finalize yet',
+    'fx.finalizeBlockedDesc': 'Please finish approving or resolving all pending items before clearing review marks.',
+    'fx.finalizeStatReplied': 'AI replies waiting for your approval',
+    'fx.finalizeStatOpen': 'Open / follow-up annotations waiting for AI',
+    'fx.finalizeStatApplied': 'Already approved & merged into .tex',
+    'fx.finalizeGoReview': 'Open pending list',
+    'fx.finalizeReadyTitle': 'All annotations settled — ready to finalize',
+    'fx.finalizeReadyBullet1': 'All {n} approved edit(s) are synced in the active .tex file, which will be reloaded immediately.',
+    'fx.finalizeReadyBullet2': 'This round’s annotations and AI replies are archived under .paperread/archive/ while .paperread/originals/ stays untouched.',
+    'fx.finalizeReadyBullet3': 'Green sentence marks, yellow paragraph highlights, and annotation badges will be cleared for a fresh reading view.',
+    'fx.finalizeConfirmBtn': '✓ Finalize & Restore Clean View',
+    'fx.finalizeWorking': 'Archiving & refreshing…',
+    'fx.finalizeDoneToast': 'Archived {n} record(s); latest text synced & clean view restored',
+    'fx.finalizeCleanToast': 'The page is already clean',
+    'fx.finalizeFailed': 'Finalize failed: {message}',
+    'fx.manualEditBtn': '✎ Tweak text',
+    'fx.manualEditClose': 'Close tweak',
+    'fx.manualEditLoading': 'Loading source LaTeX…',
+    'fx.manualEditPlaceholder': 'Edit the LaTeX source directly…',
+    'fx.manualEditHint': 'Edit raw .tex directly & apply (original backed up; revertible anytime)',
+    'fx.manualEditApplyBtn': '✓ Apply tweak to .tex',
+    'fx.manualEditResetBtn': 'Reset',
+    'fx.manualEditHeader': 'Manual tweak preview (EN + ZH)',
+    'fx.manualEditAppliedToast': 'Manual tweak applied to .tex (original preserved)',
+    // --- diff -------------------------------------------------------------------
+    'fx.diffSource': 'Original version',
+    'fx.diffCompareHead': 'Compare with HEAD',
+    'fx.diffCommits': 'Git commits',
+    'fx.diffProjectFiles': 'Project .tex files',
+    'fx.diffStart': 'Compare',
+    'fx.diffBuilding': 'Comparing…',
+    'fx.diffFailed': 'Compare failed: {message}',
+    'fx.diffNotRepo': 'This project is not a Git repository. Choose a project .tex file as the original instead.',
+    'fx.diffSummary': '{mod} modified · {add} added · {del} deleted sentences',
+    'fx.diffMod': 'Modified',
+    'fx.diffAdd': 'Added',
+    'fx.diffDel': 'Deleted',
+    'fx.diffSections': 'Sections',
+    'fx.diffDeleted': 'Deleted sentences',
+    'fx.diffDeletedCount': '{n}',
+    'fx.diffOnlyChanges': 'Only changed paragraphs',
+    'fx.diffOnlyChangesTip': 'Collapse unchanged paragraphs and show only changed ones',
+    'fx.diffHideDeleted': 'Accepted view (hide deletions)',
+    'fx.diffHideDeletedTip': 'Drop deleted words/sentences and show modified sentences as the accepted text (stacks with “only changed paragraphs”)',
+    'fx.diffOriginalLabel': 'Original',
+    'fx.diffNewLabel': 'New (current main.tex)',
+    'fx.diffSourceLabel': 'Baseline',
+    'fx.diffBranch': 'Branch',
+    'fx.diffDirty': 'Working tree has uncommitted changes',
+    'fx.diffNoCommits': 'No commits available',
+    'fx.diffSelectSource': 'Choose an original version',
+    'fx.diffNoChange': 'No differences against the original',
+    'fx.diffCollapse': 'Collapse',
+    'fx.diffExpand': 'Expand',
+    'fx.diffJump': 'Jump',
+    'fx.diffLoadingCommits': 'Reading Git history…',
+    'fx.diffLogFailed': 'Could not read Git history: {message}',
+    'fx.diffOldFileHint': 'Original = selected commit, New = current main.tex (paper body files only)',
+    'fx.diffHeadShort': 'HEAD (latest commit)',
+    'fx.diffDirtyWarn': 'Uncommitted changes detected; the diff may include unsaved content',
+    'fx.diffSectionChip': '{title}  ~{mod} +{add} -{del}',
+    'fx.diffNotBuilt': 'Pick an original version and click “Compare”',
+    'fx.diffChipJump': 'Jump to this section',
+    'fx.diffSectionRoot': 'Front matter',
+    'fx.diffDeletedEmpty': 'No deleted sentences',
+    'fx.diffOldContentOnly': 'Sentences that only exist in the original',
+    // --- settings ---------------------------------------------------------------
+    'fx.settings': 'Settings',
+    'fx.settingsTitle': 'PaperRead settings',
+    'fx.settingsModel': 'Model',
+    'fx.settingsModelNote': 'model name',
+    'fx.settingsModelHint': 'model name',
+    'fx.settingsApiBase': 'API base',
+    'fx.settingsApiBaseNote': 'OpenAI-compatible endpoint',
+    'fx.settingsApiBaseHint': 'OpenAI-compatible endpoint',
+    'fx.settingsConcurrency': 'Concurrency',
+    'fx.settingsConcurrencyNote': 'parallel paragraph batches, 1–8',
+    'fx.settingsConcurrencyHint': 'parallel paragraph batches, 1–8',
+    'fx.settingsGlossary': 'Glossary',
+    'fx.settingsGlossaryNote': 'appended to translation prompts only',
+    'fx.settingsGlossaryPh': 'One “english=中文” per line, e.g. model predictive control=模型预测控制',
+    'fx.settingsGlossaryHint': 'appended to translation prompts only',
+    'fx.settingsApiKey': 'API Key',
+    'fx.settingsApiKeyNote': 'leave blank to read DEEPSEEK_API_KEY env var',
+    'fx.settingsApiKeyPh': 'Enter API Key (blank uses environment variable)',
+    'fx.settingsApiKeyStoredPh': 'Saved manually (enter new key to replace, or Clear for env)',
+    'fx.settingsApiKeyClear': 'Clear',
+    'fx.settingsApiKeyShow': 'Show API Key',
+    'fx.settingsApiKeyHide': 'Hide API Key',
+    'fx.settingsKeyPresent': 'Configured',
+    'fx.settingsKeyMissing': 'Missing',
+    'fx.settingsKeySource': 'Source: {source}',
+    'fx.settingsKeySourceEnv': 'Env var',
+    'fx.settingsKeySourceSettings': 'Manual',
+    'fx.settingsKeyEnvHint': 'Leave blank to use DEEPSEEK_API_KEY from environment.',
+    'fx.settingsKeyNeverShown': '',
+    'fx.settingsRefreshHint': '',
+    'fx.settingsSave': 'Save',
+    'fx.settingsSaving': 'Saving…',
+    'fx.settingsSaved': 'Settings saved',
+    'fx.settingsSaveFailed': 'Save failed: {message}',
+    'fx.settingsLoadFailed': 'Could not load settings: {message}',
+    'fx.settingsClose': 'Close',
+    'fx.settingsSaveHint': 'Stored at ~/.paperread/settings.json',
+    'fx.settingsReadingSwitches': 'Reading & translation switches',
+    'fx.settingsNeedModule': 'Settings module is not ready. Refresh the page and retry.',
+    // --- shared -----------------------------------------------------------------
+    'fx.loading': 'Loading…',
+    'fx.processing': 'Working…',
+    'fx.failed': 'Failed',
+    'fx.retry': 'Retry',
+    'fx.close': 'Close',
+    'fx.jump': 'Jump',
+    'fx.copy': 'Copy',
+    'fx.copied': 'Copied',
+    'fx.copyPath': 'Copy path',
+    'fx.copiedPath': 'Path copied',
+    'fx.copyFailed': 'Copy failed, select the text manually',
+    'fx.unknown': 'unknown',
+    'fx.none': 'none',
+    'fx.jobCancel': 'Cancel',
+    'fx.jobRunning': 'running',
+    'fx.notAvailable': 'not available',
+    'fx.needProject': 'Open a paper project first',
+    'fx.needDoc': 'Open the paper document first',
+    'fx.refreshHint': 'Refresh the page if the UI did not update.',
+    'fx.optional': 'optional',
+    'fx.itemCount': '{n} item(s)',
+    // --- ROUND2: selection translation from the document model ------------------
+    'fx.selectionWhole': 'Whole-sentence translation',
+    'fx.selectionWholeTip': 'The selection was partial; the whole sentence was translated with formulas preserved',
+    'fx.selectionMulti': '{n} sentences',
+    'fx.selectionModel': 'Formulas rebuilt from the source',
+    'fx.selectionFallback': 'No matching document sentence; fell back to plain-text translation',
+    'fx.selectionSentenceN': 'Sentence {n}',
+    'fx.selectionEmptyMapped': 'No sentence to translate',
+    'fx.selectionTruncated': 'Selection too long; only the first {n} sentences were translated',
+    'fx.wordCountEn': '{words} words · {chars} chars',
+    'fx.wordCountZh': '{zh} chars ({chars} total)',
+    'fx.wordCountMix': '{total} words/chars ({words} EN + {zh} CJK)',
+    'fx.wordCountChars': '{chars} chars',
+    // --- usage stats & activity heatmap -----------------------------------------
+    'fx.statsTitle': 'Statistics',
+    'fx.statsTabToday': 'Today',
+    'fx.statsTabMonth': 'Month',
+    'fx.statsTabAll': 'All',
+    'fx.statsTodayLabel': 'Paper time today',
+    'fx.statsMonthLabel': 'Paper time this month',
+    'fx.statsAllLabel': 'Total paper time',
+    'fx.statsRuleTip': 'Counts only while PaperRead is visible in the foreground and active; minimized/background time is excluded',
+    'fx.statsHour': 'h',
+    'fx.statsMin': 'min',
+    'fx.statsSec': 's',
+    'fx.statsSubToday': '{patches} merged · {notes} annotations',
+    'fx.statsSubPeriod': '{days} active days · {patches} merged · {notes} annotations',
+    'fx.statsActivityTitle': 'Activity',
+    'fx.statsActivitySummary': 'Past year · {active} active days · {cur}-day streak · Best {max} days',
+    'fx.statsToolbarBtn': 'Today {time}',
+    'fx.statsToolbarEmpty': 'Stats',
+    'fx.statsToolbarTip': 'View today & past-year writing/review statistics',
+    'fx.statsNoActivity': 'No activity',
+    'fx.statsMonthSuffix': '',
+    'fx.statsHourlyTitle': '24-hour distribution',
+    'fx.statsHourlyPeak': 'Peak {range} · {time}',
+    'fx.statsHourlyEmpty': 'No hourly data yet',
+    'fx.statsPopDuration': 'Paper time',
+    'fx.statsPopHourlyDuration': 'Slot time',
+    'fx.statsDateFmt': '{y}-{m}-{d}',
+    // --- ROUND2: diff "hide deleted" view ---------------------------------------
+    'fx.diffAccepted': 'Accepted view',
+    'fx.diffDeletedHiddenHint': 'Deletions are hidden in the “accepted view”',
+    // --- ROUND2: right-side AI chat panel ---------------------------------------
+    'fx.chat': 'Chat',
+    'fx.chatTitle': 'Paper chat',
+    'fx.chatSubtitle': 'Answers grounded in the paper context',
+    'fx.chatOpen': 'Open AI chat',
+    'fx.chatClose': 'Close chat',
+    'fx.chatClear': 'Clear chat',
+    'fx.chatClearConfirm': 'Clear the conversation for this document?',
+    'fx.chatClearConfirmShort': 'Confirm?',
+    'fx.chatSend': 'Send',
+    'fx.chatStop': 'Stop',
+    'fx.chatInputPh': 'Ask about the paper… (Enter to send, Shift+Enter for a new line)',
+    'fx.chatModel': 'Model',
+    'fx.chatModelLoading': 'Loading models…',
+    'fx.chatThinking': 'Thinking…',
+    'fx.chatStreaming': 'Generating…',
+    'fx.chatWaiting': 'Waiting for the response…',
+    'fx.chatEmpty': 'Ask questions about the paper; selecting text in the reader adds it as context automatically.',
+    'fx.chatEmptyExample': 'Try: explain the selected passage / what this formula means / limitations of this section’s method.',
+    'fx.chatError': 'Chat failed: {message}',
+    'fx.chatErrorNoKey': 'DEEPSEEK_API_KEY was not found. Set it in the system environment variables and refresh the page.',
+    'fx.chatErrorHttp': 'Chat service error: {message}',
+    'fx.chatErrorNetwork': 'Network error. Check your connection and retry.',
+    'fx.chatRetry': 'Retry',
+    'fx.chatStopped': 'Generation stopped',
+    'fx.chatCleared': 'Conversation cleared',
+    'fx.chatHistoryPerDoc': 'Conversations are kept per document',
+    'fx.chatHistorySwitched': 'Switched to this document’s conversation history',
+    'fx.chatContext': 'Context',
+    'fx.chatContextSelection': 'Selection',
+    'fx.chatContextSection': 'Current section',
+    'fx.chatContextPaper': 'Paper',
+    'fx.chatContextRemove': 'Remove',
+    'fx.chatContextLine': 'line {n}',
+    'fx.chatContextNone': 'No text selected',
+    'fx.chatContextHint': 'Select text in the reader to add it to the context',
+    'fx.chatContextRemoved': 'Selection context removed',
+    'fx.chatSectionChip': 'Section: {text}',
+    'fx.chatSelectionChip': 'Context: {text}',
+    'fx.chatContextChipTitle': 'The current selection and section are sent with every message',
+    'fx.chatExpandContext': 'Show context',
+    'fx.chatCollapseContext': 'Hide context',
+    'fx.chatModelSaveFailed': 'Could not save the model setting: {message}',
+    'fx.chatYou': 'You',
+    'fx.chatAI': 'AI',
+    'fx.chatCopy': 'Copy',
+    'fx.chatCopied': 'Copied',
+    'fx.chatNeedProject': 'Open a paper project first',
+    'fx.chatKeyMissingBanner': 'API key missing — chat is unavailable',
+    'fx.chatNoModels': 'No models available',
+    'fx.chatSelectModel': 'Select model',
+    'fx.chatScrollBottom': 'Back to bottom',
+    'fx.chatAssistantError': 'Generation failed',
+    'fx.chatUsageTokens': '{n} tokens',
+    // --- ROUND3: minimal selection popup / word dictionary ---------------------
+    'fx.dictLoading': 'Looking up…',
+    // --- ROUND3: settings font-size steppers -----------------------------------
+    'fx.settingsFonts': 'Font size',
+    'fx.settingsReaderFont': 'Reader text size',
+    'fx.settingsUiFont': 'Interface text size',
+    'fx.settingsReaderFontHint': 'Paper body, translations, captions (12–24 px) — applies immediately',
+    'fx.settingsUiFontHint': 'Toolbar, outline, annotations and chat UI text (12–18 px)',
+    'fx.fontPx': '{n} px',
+    'fx.fontDecrease': 'Decrease',
+    'fx.fontIncrease': 'Increase',
+    'fx.fontReset': 'Reset',
+    // --- ROUND3: chat privacy (memory only) ------------------------------------
+    'fx.chatNoPersist': 'Conversation is kept in memory only; closing the panel or switching documents clears it',
+    'fx.chatClearedOnSwitch': 'Document changed — conversation cleared',
+    // --- ROUND4: VS Code Codex/Copilot-style chat panel ------------------------
+    'fx.chatNew': 'New chat',
+    'fx.chatTodayAt': 'Today {time}',
+    'fx.chatProcessed': 'Processed in {n}s',
+    'fx.chatResponding': 'Responding…',
+    'fx.chatEmptySubtitle': 'Select text in the paper to add it as context automatically',
+    'fx.chatSuggestion1': 'Explain the selected passage',
+    'fx.chatSuggestion2': 'What does this formula mean?',
+    'fx.chatSuggestion3': 'Limitations of this section’s method',
+    'fx.chatContextChip': 'Context: selection · {text}',
+  };
+
+  function ensureDict() {
+    if (!PR.dict) PR.dict = { zh: {}, en: {} };
+    if (!PR.dict.zh) PR.dict.zh = {};
+    if (!PR.dict.en) PR.dict.en = {};
+    return PR.dict;
+  }
+
+  /**
+   * Merge the feature dictionary into PR.dict. i18n.js may load after this file
+   * (filename order puts i18n.js last) or may replace PR.dict wholesale, so this is
+   * idempotent and re-runs whenever the marker is gone.
+   */
+  function mergeFeatureDict() {
+    var dict = ensureDict();
+    if (dict.__fxFeatureDictMerged) return;
+    Object.assign(dict.zh, ZH);
+    Object.assign(dict.en, EN);
+    dict.__fxFeatureDictMerged = true;
+  }
+
+  PR.__featureDict = { zh: ZH, en: EN };
+  mergeFeatureDict();
+
+  /** Localized feature label with {param} interpolation. */
+  PR.tf = function (key, params) {
+    mergeFeatureDict();
+    var label;
+    try {
+      label = typeof PR.t === 'function' ? PR.t(key) : key;
+    } catch (error) {
+      label = key;
+    }
+    if (label == null || label === '') label = key;
+    label = String(label);
+    if (params) {
+      label = label.replace(/\{(\w+)\}/g, function (match, name) {
+        return params[name] != null ? String(params[name]) : match;
+      });
+    }
+    return label;
+  };
+
+  /* ================================================================
+   * 2. Feature runtime namespace
+   * ================================================================ */
+
+  var fx = (PR.fx = PR.fx || {});
+  fx.version = 1;
+
+  fx.cls = function () {
+    var out = [];
+    for (var i = 0; i < arguments.length; i++) {
+      var value = arguments[i];
+      if (value) out.push(String(value));
+    }
+    return out.join(' ');
+  };
+
+  /* ---------- render context normalization ---------- */
+
+  /** App state snapshot; accepts fctx = {state, actions} or the snapshot itself. */
+  fx.state = function (fctx) {
+    if (!fctx) return {};
+    if (fctx.state && typeof fctx.state === 'object') return fctx.state;
+    return fctx;
+  };
+
+  /** Actions object of the App store (may be empty when the App has no actions). */
+  fx.actions = function (fctx) {
+    if (fctx && fctx.actions && typeof fctx.actions === 'object') return fctx.actions;
+    var state = fx.state(fctx);
+    if (state && state.actions && typeof state.actions === 'object') return state.actions;
+    return {};
+  };
+
+  fx.has = function (fctx, name) {
+    try {
+      return typeof fx.actions(fctx)[name] === 'function';
+    } catch (error) {
+      return false;
+    }
+  };
+
+  fx.act = function (fctx, name) {
+    var actions = fx.actions(fctx);
+    var fn = actions[name];
+    if (typeof fn !== 'function') return undefined;
+    var args = Array.prototype.slice.call(arguments, 2);
+    try {
+      return fn.apply(actions, args);
+    } catch (error) {
+      return undefined;
+    }
+  };
+
+  /** First existing action among `names`; returns true when one was invoked. */
+  fx.actAny = function (fctx, names, args) {
+    for (var i = 0; i < names.length; i++) {
+      if (fx.has(fctx, names[i])) {
+        fx.act.apply(fx, [fctx, names[i]].concat(args || []));
+        return true;
+      }
+    }
+    return false;
+  };
+
+  /* ---------- state slice readers ---------- */
+
+  fx.doc = function (fctx) {
+    if (fctx && fctx.doc) return fctx.doc;
+    var state = fx.state(fctx);
+    return state.doc || state.document || null;
+  };
+
+  fx.project = function (fctx) {
+    if (fctx && fctx.project) return fctx.project;
+    return fx.state(fctx).project || null;
+  };
+
+  fx.projectRoot = function (fctx) {
+    var project = fx.project(fctx);
+    return (project && project.root) || '';
+  };
+
+  fx.relPath = function (fctx) {
+    var state = fx.state(fctx);
+    var doc = fx.doc(fctx);
+    var project = fx.project(fctx);
+    return state.relPath || (doc && doc.relPath) || (project && project.mainRelPath) || '';
+  };
+
+  fx.mode = function (fctx) {
+    var state = fx.state(fctx);
+    return (fctx && fctx.mode) || state.mode || 'read';
+  };
+
+  fx.activeSectionId = function (fctx) {
+    var state = fx.state(fctx);
+    if (state.activeSectionId) return state.activeSectionId;
+    if (typeof state.activeSection === 'string' && state.activeSection) return state.activeSection;
+    if (state.selection && state.selection.sectionId) return state.selection.sectionId;
+    if (state.activeSection && state.activeSection.id) return state.activeSection.id;
+    return null;
+  };
+
+  fx.errorText = function (error) {
+    if (!error) return '';
+    var message = error.message || error.msg || String(error);
+    return String(message);
+  };
+
+  /* ---------- prefs ---------- */
+
+  /**
+   * Preferences. Keys owned by client-reader (persisted by its loadPrefs):
+   * showZh, showSentences, onlyChanges, tocCollapsed, gutter, serif.
+   * Feature-private keys below are persisted separately by this module in
+   * localStorage 'paperread.featurePrefs' because client-reader's loader only
+   * restores its own DEFAULT_PREFS keys.
+   */
+  fx.prefDefaults = {
+    showZh: false,
+    showSentences: true,
+    selectionTranslate: true,
+    onlyChanges: false,
+    autoTranslate: true,
+    /* ROUND2 (client-reader persists them): diff accepted view + chat column */
+    hideDeleted: false,
+    chatOpen: false,
+    /** compatibility alias for the earlier task description */
+    sentenceHover: true,
+  };
+  fx.FEATURE_PREF_KEYS = ['selectionTranslate', 'autoTranslate', 'chatOpen'];
+  fx.FEATURE_PREFS_STORE = 'paperread.featurePrefs';
+  fx._prefOverrides = {};
+
+  (function loadPrivatePrefs() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      var raw = window.localStorage.getItem(fx.FEATURE_PREFS_STORE);
+      if (!raw) return;
+      var stored = JSON.parse(raw);
+      if (!stored || typeof stored !== 'object') return;
+      for (var i = 0; i < fx.FEATURE_PREF_KEYS.length; i++) {
+        var key = fx.FEATURE_PREF_KEYS[i];
+        if (stored[key] !== undefined) fx._prefOverrides[key] = !!stored[key];
+      }
+    } catch (error) {
+      /* storage unavailable: defaults apply */
+    }
+  })();
+
+  function savePrivatePrefs() {
+    try {
+      if (typeof window === 'undefined' || !window.localStorage) return;
+      var payload = {};
+      for (var i = 0; i < fx.FEATURE_PREF_KEYS.length; i++) {
+        var key = fx.FEATURE_PREF_KEYS[i];
+        payload[key] = fx._prefOverrides[key] !== undefined ? !!fx._prefOverrides[key] : !!fx.prefDefaults[key];
+      }
+      window.localStorage.setItem(fx.FEATURE_PREFS_STORE, JSON.stringify(payload));
+    } catch (error) {
+      /* persistence is best effort */
+    }
+  }
+
+  fx.isPrivatePref = function (key) {
+    return fx.FEATURE_PREF_KEYS.indexOf(key) >= 0;
+  };
+
+  fx.prefs = function (fctx) {
+    var state = fx.state(fctx);
+    var prefs = state.prefs || (fctx && fctx.prefs) || {};
+    /* App state is authoritative; the local overrides are only a fallback for keys the App
+     * does not manage (or when actions.* is unavailable). This order prevents a stale local
+     * override from masking a newer store pref (e.g. chatOpen/uiFontSize). */
+    var merged = Object.assign({}, fx.prefDefaults, fx._prefOverrides);
+    for (var key in prefs) {
+      if (Object.prototype.hasOwnProperty.call(prefs, key) && prefs[key] !== undefined) merged[key] = prefs[key];
+    }
+    return merged;
+  };
+
+  /** Persist a preference through the App store; falls back to a window event. */
+  fx.setPref = function (fctx, key, value) {
+    var privateKey = fx.isPrivatePref(key);
+    var acted = fx.actAny(fctx, ['setPref', 'setPreference', 'updatePref', 'patchPrefs'], [key, value]);
+    if (acted) {
+      /* App state is authoritative for every key it manages (30-state persists unknown
+       * feature prefs too), so drop any stale local override. */
+      delete fx._prefOverrides[key];
+    } else {
+      fx._prefOverrides[key] = value;
+      if (privateKey) savePrivatePrefs();
+      try {
+        window.dispatchEvent(new CustomEvent('paperread:set-pref', { detail: { key: key, value: value } }));
+      } catch (error) {
+        /* older browsers: ignore */
+      }
+    }
+    fx.emit('prefs', { key: key, value: value });
+    return true;
+  };
+
+  /* ---------- translation / annotations / diff state slices ---------- */
+
+  fx.translationCache = {};
+
+  fx.cacheGet = function (docHash) {
+    if (!docHash) return null;
+    return fx.translationCache[docHash] || null;
+  };
+
+  fx.cachePut = function (docHash, map) {
+    if (!docHash || !map) return null;
+    fx.translationCache[docHash] = map;
+    return map;
+  };
+
+  /**
+   * Chinese map (unitId -> zh). Tolerates:
+   *   - plain map { unitId: zh }
+   *   - { map: {..} }
+   *   - { [docHash]: {..} } keyed by the current doc hash
+   */
+  fx.zhMapOf = function (fctx) {
+    var state = fx.state(fctx);
+    var translation = state.translation || null;
+    var doc = fx.doc(fctx);
+    var hash = doc && doc.hash;
+    var map = {};
+    if (translation && typeof translation === 'object') {
+      if (translation.units && typeof translation.units === 'object') {
+        map = translation.units;
+      } else if (translation.map && typeof translation.map === 'object') {
+        map = translation.map;
+      } else if (hash && translation[hash] && typeof translation[hash] === 'object') {
+        map = translation[hash];
+      } else {
+        map = translation;
+      }
+    }
+    var cached = fx.cacheGet(hash);
+    if (cached) {
+      // local cache fills gaps only, App state always wins
+      for (var key in cached) {
+        if (Object.prototype.hasOwnProperty.call(cached, key) && map[key] == null) map[key] = cached[key];
+      }
+    }
+    return map;
+  };
+
+  fx.annotationsOf = function (fctx) {
+    var state = fx.state(fctx);
+    var list = state.annotations || state.annotationList || (state.annotation && state.annotation.list) || [];
+    return Array.isArray(list) ? list : [];
+  };
+
+  fx.diffOf = function (fctx) {
+    var state = fx.state(fctx);
+    return state.diff || state.diffResult || null;
+  };
+
+  /* ---------- local state writers (App action first, bus fallback) ---------- */
+
+  fx.setTranslation = function (fctx, map, docHash) {
+    fx.cachePut(docHash, map);
+    var acted = fx.actAny(fctx, ['setTranslation', 'setTranslations', 'setZhMap', 'setTranslationMap'], [map, docHash]);
+    fx.emit('translation', { docHash: docHash, map: map, viaApp: acted });
+    return acted;
+  };
+
+  fx.setAnnotations = function (fctx, list) {
+    var acted = fx.actAny(fctx, ['setAnnotations', 'setAnnotationList', 'replaceAnnotations'], [list]);
+    fx.emit('annotations', { list: list, viaApp: acted });
+    return acted;
+  };
+
+  fx.setDiff = function (fctx, result) {
+    var acted = fx.actAny(fctx, ['setDiff', 'setDiffResult'], [result]);
+    fx.emit('diff', { result: result, viaApp: acted });
+    return acted;
+  };
+
+  /* ---------- tiny event bus ---------- */
+
+  fx._handlers = {};
+
+  fx.on = function (name, handler) {
+    if (typeof handler !== 'function') return function () {};
+    var list = fx._handlers[name] || (fx._handlers[name] = []);
+    list.push(handler);
+    return function () {
+      var index = list.indexOf(handler);
+      if (index >= 0) list.splice(index, 1);
+    };
+  };
+
+  fx.emit = function (name, payload) {
+    var list = fx._handlers[name];
+    if (!list || !list.length) return;
+    var copy = list.slice();
+    for (var i = 0; i < copy.length; i++) {
+      try {
+        copy[i](payload);
+      } catch (error) {
+        /* listeners must never break the emitter */
+      }
+    }
+  };
+
+  fx.toast = function (message, kind) {
+    if (!message) return;
+    fx.emit('toast', { message: String(message), kind: kind || 'info' });
+  };
+
+  fx.toastFor = function (fctx, message, kind) {
+    if (!message) return;
+    var acted = fx.actAny(fctx, ['toast', 'setToast', 'showToast'], [String(message), kind || 'info']);
+    if (!acted) fx.toast(message, kind);
+  };
+
+  /* ---------- React hooks used by the feature modules ---------- */
+
+  /** Re-render helper: subscribe to an fx bus event. */
+  fx.useSignal = function (name) {
+    var pair = React.useState(0);
+    var bump = pair[1];
+    React.useEffect(
+      function () {
+        return fx.on(name, function () {
+          bump(function (value) {
+            return value + 1;
+          });
+        });
+      },
+      [name],
+    );
+    return pair[0];
+  };
+
+  fx.usePrefs = function (fctx) {
+    fx.useSignal('prefs');
+    return fx.prefs(fctx);
+  };
+
+  /** Keep a ref with the newest value for use inside long-lived listeners. */
+  fx.useLatest = function (value) {
+    var ref = React.useRef(value);
+    ref.current = value;
+    return ref;
+  };
+
+  /* ---------- clipboard ---------- */
+
+  fx.copyText = function (text, hostEl) {
+    var value = String(text == null ? '' : text);
+    var attempts = [];
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        attempts.push(
+          navigator.clipboard.writeText(value).then(
+            function () {
+              return true;
+            },
+            function () {
+              return false;
+            },
+          ),
+        );
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    return Promise.all(attempts)
+      .then(function (results) {
+        if (results.length && results[0]) return true;
+        if (!hostEl || typeof document === 'undefined') return false;
+        try {
+          var area = document.createElement('textarea');
+          area.value = value;
+          area.setAttribute('readonly', 'readonly');
+          area.style.position = 'absolute';
+          area.style.left = '-9999px';
+          hostEl.appendChild(area);
+          area.select();
+          var ok = document.execCommand('copy');
+          hostEl.removeChild(area);
+          return !!ok;
+        } catch (error) {
+          return false;
+        }
+      })
+      .catch(function () {
+        return false;
+      });
+  };
+
+  /* ================================================================
+   * 3. Document model helpers (blocks / sections / plain text lookup)
+   * ================================================================ */
+
+  var model = (fx.model = {});
+
+  function sectionLabel(section) {
+    if (!section) return '';
+    if (section.number && section.title) return section.number + ' ' + section.title;
+    return section.title || section.number || '';
+  }
+
+  function walkBlocks(blocks, section, sectionPath, out) {
+    if (!Array.isArray(blocks)) return;
+    for (var i = 0; i < blocks.length; i++) {
+      var block = blocks[i];
+      if (!block || typeof block !== 'object') continue;
+      out.push({ block: block, section: section || null, sectionPath: sectionPath || [] });
+      if (block.t === 'theorem' && Array.isArray(block.blocks)) {
+        walkBlocks(block.blocks, section, sectionPath, out);
+      }
+      if (block.t === 'list' && Array.isArray(block.items)) {
+        for (var j = 0; j < block.items.length; j++) {
+          var item = block.items[j];
+          if (item && Array.isArray(item.blocks)) walkBlocks(item.blocks, section, sectionPath, out);
+        }
+      }
+    }
+  }
+
+  /** Flat list of {block, section, sectionPath} in document order (nested blocks included). */
+  model.iterBlocks = function (doc) {
+    var out = [];
+    if (!doc) return out;
+    walkBlocks(doc.rootBlocks, null, [], out);
+    if (doc.meta && doc.meta.abstract && Array.isArray(doc.meta.abstract.blocks)) {
+      walkBlocks(doc.meta.abstract.blocks, null, ['Abstract'], out);
+    }
+    function walkSections(sections, parentPath) {
+      if (!Array.isArray(sections)) return;
+      for (var i = 0; i < sections.length; i++) {
+        var section = sections[i];
+        if (!section) continue;
+        var path = parentPath.concat([sectionLabel(section)]);
+        walkBlocks(section.blocks, section, path, out);
+        walkSections(section.children, path);
+      }
+    }
+    walkSections(doc.sections, []);
+    return out;
+  };
+
+  model.sectionLabel = sectionLabel;
+
+  model.findEntry = function (doc, blockId) {
+    if (!doc || !blockId) return null;
+    var list = model.iterBlocks(doc);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i].block && list[i].block.id === blockId) return list[i];
+    }
+    return null;
+  };
+
+  model.findBlock = function (doc, blockId) {
+    var entry = model.findEntry(doc, blockId);
+    return entry ? entry.block : null;
+  };
+
+  model.findSection = function (doc, sectionId) {
+    if (!doc || !sectionId) return null;
+    var found = null;
+    function walk(sections) {
+      if (!Array.isArray(sections) || found) return;
+      for (var i = 0; i < sections.length; i++) {
+        var section = sections[i];
+        if (!section) continue;
+        if (section.id === sectionId) {
+          found = section;
+          return;
+        }
+        walk(section.children);
+      }
+    }
+    walk(doc.sections);
+    return found;
+  };
+
+  function runsText(runs) {
+    if (!Array.isArray(runs)) return '';
+    var out = [];
+    for (var i = 0; i < runs.length; i++) {
+      var run = runs[i];
+      if (!run || typeof run !== 'object') continue;
+      switch (run.k) {
+        case 'text':
+          out.push(run.v || '');
+          break;
+        case 'math':
+          out.push(' ' + (run.tex || '') + ' ');
+          break;
+        case 'ref':
+        case 'cite':
+          out.push(run.text || '');
+          break;
+        case 'img':
+          out.push(run.alt || '');
+          break;
+        case 'br':
+          out.push(' ');
+          break;
+        case 'raw':
+          out.push(run.v || '');
+          break;
+        default:
+          if (Array.isArray(run.children)) out.push(runsText(run.children));
+          break;
+      }
+    }
+    return out.join('');
+  }
+
+  /** Plain text of a block for search / annotation quotes. */
+  model.blockPlainText = function (block) {
+    if (!block || typeof block !== 'object') return '';
+    switch (block.t) {
+      case 'p':
+      case 'heading':
+        return runsText(block.runs);
+      case 'figure':
+      case 'table':
+        return runsText(block.captionRuns);
+      case 'list':
+        return (block.items || [])
+          .map(function (item) {
+            return runsText(item && item.runs);
+          })
+          .join(' ');
+      case 'theorem':
+        return (block.blocks || [])
+          .map(function (child) {
+            return model.blockPlainText(child);
+          })
+          .join(' ');
+      case 'code':
+        return String(block.text || '');
+      case 'bibliography':
+        return (block.items || [])
+          .map(function (item) {
+            return runsText(item && item.runs);
+          })
+          .join(' ');
+      case 'eq':
+        return (block.items || [])
+          .map(function (item) {
+            return String((item && item.tex) || '');
+          })
+          .join(' ');
+      default:
+        return runsText(block.runs);
+    }
+  };
+
+  function normalizeText(value) {
+    return String(value || '')
+      .replace(/⟦[A-Z]\d+⟧/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .toLowerCase();
+  }
+
+  /** Find the block whose plain text contains `quote` (used when DOM carries no block id). */
+  model.findBlockByText = function (doc, quote) {
+    var needle = normalizeText(quote);
+    if (!needle) return null;
+    var entries = model.iterBlocks(doc);
+    var i;
+    for (i = 0; i < entries.length; i++) {
+      if (!entries[i].block || !entries[i].block.id) continue;
+      if (normalizeText(model.blockPlainText(entries[i].block)).indexOf(needle) >= 0) return entries[i].block;
+    }
+    var short = needle.slice(0, Math.min(48, needle.length));
+    if (short.length < 8) return null;
+    for (i = 0; i < entries.length; i++) {
+      if (!entries[i].block || !entries[i].block.id) continue;
+      if (normalizeText(model.blockPlainText(entries[i].block)).indexOf(short) >= 0) return entries[i].block;
+    }
+    return null;
+  };
+
+  model.sectionPathOf = function (doc, blockId) {
+    var entry = model.findEntry(doc, blockId);
+    if (entry) return entry.sectionPath.slice();
+    return [];
+  };
+
+  /* ================================================================
+   * 4. DOM helpers (reader pane lookups; never writes outside own nodes)
+   * ================================================================ */
+
+  var dom = (fx.dom = {});
+
+  var READER_SELECTORS = [
+    '[data-paperread-reader]',
+    '[data-pr-reader]',
+    '.pr-reader',
+    '.__pr_reader',
+    '.__pr_doc',
+    '.__pr_body',
+    '.pr-readerpane',
+    '.pr-doc',
+  ].join(',');
+
+  function cssEscape(value) {
+    var text = String(value == null ? '' : value);
+    try {
+      if (typeof window !== 'undefined' && window.CSS && typeof window.CSS.escape === 'function') {
+        return window.CSS.escape(text);
+      }
+    } catch (error) {
+      /* ignore */
+    }
+    return text.replace(/[^a-zA-Z0-9_-]/g, function (ch) {
+      return '\\' + ch;
+    });
+  }
+
+  dom.cssEscape = cssEscape;
+
+  dom.queryReader = function () {
+    if (typeof document === 'undefined') return null;
+    try {
+      return document.querySelector(READER_SELECTORS);
+    } catch (error) {
+      return null;
+    }
+  };
+
+  /** True when the node is inside the paper reading pane (or inside a known sentence/block span). */
+  dom.isInReader = function (node) {
+    if (!node || typeof document === 'undefined') return false;
+    var el = node.nodeType === 1 ? node : node.parentElement || null;
+    var reader = dom.queryReader();
+    while (el && el !== document.body && el.nodeType === 1) {
+      if (reader && (el === reader || reader.contains(el))) return true;
+      if (
+        el.hasAttribute('data-pr-selectable') ||
+        el.hasAttribute('data-sid') ||
+        el.hasAttribute('data-block-id') ||
+        el.hasAttribute('data-blockid') ||
+        el.hasAttribute('data-bid') ||
+        el.hasAttribute('data-paperread-block')
+      ) {
+        return true;
+      }
+      el = el.parentElement;
+    }
+    return false;
+  };
+
+  dom.closestBlockId = function (node) {
+    if (!node) return null;
+    var el = node.nodeType === 1 ? node : node.parentElement || null;
+    while (el && el !== document.body && el.nodeType === 1) {
+      var attrs = ['data-block-id', 'data-blockid', 'data-bid', 'data-paperread-block'];
+      for (var i = 0; i < attrs.length; i++) {
+        var value = el.getAttribute(attrs[i]);
+        if (value) return value;
+      }
+      el = el.parentElement;
+    }
+    return null;
+  };
+
+  dom.blockTextFromNode = function (node) {
+    var el = node && node.nodeType === 1 ? node : node && node.parentElement;
+    while (el && el !== document.body && el.nodeType === 1) {
+      if (dom.closestBlockId(el)) {
+        try {
+          return String(el.textContent || '').replace(/\s+/g, ' ').trim();
+        } catch (error) {
+          return '';
+        }
+      }
+      el = el.parentElement;
+    }
+    return '';
+  };
+
+  dom.findBlockEl = function (blockId) {
+    if (!blockId || typeof document === 'undefined') return null;
+    var escaped = cssEscape(blockId);
+    var selectors = [
+      '[data-block-id="' + escaped + '"]',
+      '[data-blockid="' + escaped + '"]',
+      '[data-bid="' + escaped + '"]',
+      '[data-paperread-block="' + escaped + '"]',
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      try {
+        var found = document.querySelector(selectors[i]);
+        if (found) return found;
+      } catch (error) {
+        /* ignore malformed selector */
+      }
+    }
+    return null;
+  };
+
+  dom.findSectionEl = function (sectionId) {
+    if (!sectionId || typeof document === 'undefined') return null;
+    var escaped = cssEscape(sectionId);
+    var selectors = [
+      '[data-pr-sec="' + escaped + '"]',
+      '[data-section-id="' + escaped + '"]',
+      '[data-sec-id="' + escaped + '"]',
+      '[data-sectionid="' + escaped + '"]',
+      '[id="sec:' + escaped + '"]',
+      '[id="section-' + escaped + '"]',
+    ];
+    for (var i = 0; i < selectors.length; i++) {
+      try {
+        var found = document.querySelector(selectors[i]);
+        if (found) return found;
+      } catch (error) {
+        /* ignore */
+      }
+    }
+    return null;
+  };
+
+  dom.flash = function (el) {
+    if (!el || !el.classList) return;
+    el.classList.add('prfx-flash');
+    window.setTimeout(function () {
+      try {
+        el.classList.remove('prfx-flash');
+      } catch (error) {
+        /* ignore */
+      }
+    }, 1600);
+  };
+
+  dom.jumpToBlock = function (blockId) {
+    var context = PR.appContext;
+    var jumped = false;
+    if (context && typeof context.scrollToBlock === 'function') {
+      try {
+        jumped = !!context.scrollToBlock(blockId);
+      } catch (error) {
+        jumped = false;
+      }
+    }
+    var el = dom.findBlockEl(blockId);
+    if (!jumped && el) {
+      try {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      } catch (error) {
+        try {
+          el.scrollIntoView();
+        } catch (error2) {
+          /* ignore */
+        }
+      }
+      jumped = true;
+    }
+    if (el) dom.flash(el);
+    return jumped;
+  };
+
+  dom.jumpToSection = function (sectionId) {
+    var context = PR.appContext;
+    var jumped = false;
+    if (context && typeof context.scrollToSection === 'function') {
+      try {
+        jumped = !!context.scrollToSection(sectionId);
+      } catch (error) {
+        jumped = false;
+      }
+    }
+    var el = dom.findSectionEl(sectionId);
+    if (!jumped && el) {
+      try {
+        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } catch (error) {
+        try {
+          el.scrollIntoView();
+        } catch (error2) {
+          /* ignore */
+        }
+      }
+      jumped = true;
+    }
+    if (el) dom.flash(el);
+    return jumped;
+  };
+
+  /* ================================================================
+   * 5. UI primitives adapter (PR components when present, h() fallback)
+   * ================================================================ */
+
+  var ui = (fx.ui = {});
+
+  /**
+   * Select: PR.Select primitive ({value,onChange,options:[{value,label}],title}).
+   * Falls back to a native <select> so the feature still works without the primitive.
+   */
+  ui.select = function (props) {
+    var p = props || {};
+    var options = Array.isArray(p.options) ? p.options : [];
+    if (typeof PR.Select === 'function') {
+      return h(PR.Select, {
+        value: p.value == null ? '' : String(p.value),
+        onChange: function (value) {
+          if (typeof p.onChange === 'function') p.onChange(value);
+        },
+        options: options.map(function (option) {
+          return { value: option.value == null ? '' : String(option.value), label: option.label == null ? String(option.value) : option.label };
+        }),
+        title: p.title || undefined,
+        disabled: !!p.disabled,
+        placeholder: p.placeholder,
+      });
+    }
+    return h(
+      'select',
+      {
+        className: fx.cls('prfx-select', p.className),
+        value: p.value == null ? '' : String(p.value),
+        disabled: !!p.disabled,
+        title: p.title || undefined,
+        'aria-label': p.label || undefined,
+        onChange: function (event) {
+          if (typeof p.onChange === 'function') p.onChange(event.target.value);
+        },
+      },
+      options.map(function (option, index) {
+        return h(
+          'option',
+          { key: 'prfx-opt-' + index, value: option.value == null ? '' : String(option.value), disabled: !!option.disabled },
+          option.label == null ? String(option.value) : option.label,
+        );
+      }),
+    );
+  };
+
+  /** Checkbox / toggle. Prefers PR.Toggle ({checked,onChange,label}) then PR.Checkbox. */
+  ui.toggle = function (props) {
+    var p = props || {};
+    if (typeof PR.Toggle === 'function') {
+      return h(PR.Toggle, {
+        checked: !!p.checked,
+        onChange: function (value) {
+          if (typeof p.onChange === 'function') p.onChange(!!value);
+        },
+        label: p.label,
+        disabled: !!p.disabled,
+        title: p.title,
+      });
+    }
+    if (typeof PR.Checkbox === 'function') {
+      return h(PR.Checkbox, {
+        checked: !!p.checked,
+        onChange: function (value) {
+          if (typeof p.onChange === 'function') p.onChange(!!value);
+        },
+        label: p.label,
+        disabled: !!p.disabled,
+      });
+    }
+    return h(
+      'label',
+      { className: fx.cls('prfx-check', p.className), title: p.title || undefined },
+      h('input', {
+        type: 'checkbox',
+        checked: !!p.checked,
+        disabled: !!p.disabled,
+        onChange: function (event) {
+          if (typeof p.onChange === 'function') p.onChange(!!event.target.checked);
+        },
+      }),
+      h('span', { className: 'prfx-check-label' }, p.label),
+    );
+  };
+
+  ui.checkbox = ui.toggle;
+
+  ui.button = function (props, children) {
+    var p = props || {};
+    var content = children != null ? children : p.children;
+    if (typeof PR.Button === 'function') {
+      var buttonProps = {
+        variant: p.variant || (p.primary ? 'primary' : p.danger ? 'danger' : undefined),
+        size: p.size || (p.small ? 'sm' : undefined),
+        icon: p.icon,
+        disabled: !!p.disabled,
+        title: p.title,
+        className: p.className,
+        onClick: typeof p.onClick === 'function' ? p.onClick : undefined,
+      };
+      return h(PR.Button, buttonProps, content);
+    }
+    var merged = Object.assign({}, p);
+    merged.type = merged.type || 'button';
+    merged.className = fx.cls('prfx-btn', p.className, p.primary ? 'prfx-btn-primary' : '', p.danger ? 'prfx-btn-danger' : '');
+    if (!merged.onClick) delete merged.onClick;
+    delete merged.primary;
+    delete merged.danger;
+    delete merged.children;
+    return h('button', merged, content);
+  };
+
+  ui.iconButton = function (props, children) {
+    var p = props || {};
+    var content = children != null ? children : p.children;
+    if (typeof PR.IconButton === 'function') {
+      return h(PR.IconButton, {
+        icon: p.icon,
+        title: p.title,
+        active: !!p.active,
+        size: p.size,
+        className: p.className,
+        disabled: !!p.disabled,
+        onClick: typeof p.onClick === 'function' ? p.onClick : undefined,
+      });
+    }
+    var merged = Object.assign({}, p);
+    merged.type = merged.type || 'button';
+    merged.className = fx.cls('prfx-iconbtn', p.className);
+    delete merged.children;
+    return h('button', merged, content);
+  };
+
+  ui.spinner = function (props) {
+    var p = props || {};
+    if (typeof PR.Spinner === 'function') return h(PR.Spinner, { size: p.size });
+    return h('span', { className: fx.cls('prfx-spin', p.className), 'aria-label': PR.tf('fx.loading') });
+  };
+
+  /** Icon by name when the PR.Icon primitive exists; plain text fallback otherwise. */
+  ui.icon = function (name, fallback) {
+    if (typeof PR.Icon === 'function') {
+      try {
+        return h(PR.Icon, { name: name });
+      } catch (error) {
+        /* fall through */
+      }
+    }
+    return h('span', { className: 'prfx-icon-fallback', 'aria-hidden': 'true' }, fallback || '');
+  };
+
+  ui.progressBar = function (props) {
+    var p = props || {};
+    var total = Math.max(0, Number(p.total) || 0);
+    var done = Math.max(0, Number(p.done) || 0);
+    if (done > total) done = total;
+    var pct = total > 0 ? Math.round((done / total) * 100) : 0;
+    return h(
+      'div',
+      { className: fx.cls('prfx-progress', p.className), title: p.title || undefined, role: 'progressbar', 'aria-valuenow': done, 'aria-valuemin': 0, 'aria-valuemax': total },
+      h('div', { className: 'prfx-progress-bar', style: { width: pct + '%' } }),
+    );
+  };
+
+  ui.field = function (props) {
+    var p = props || {};
+    if (typeof PR.Field === 'function') {
+      return h(PR.Field, { label: p.label, hint: p.hint, children: p.children });
+    }
+    return h(
+      'div',
+      { className: fx.cls('prfx-field', p.className) },
+      h('div', { className: 'prfx-label' }, p.label),
+      p.children,
+      p.hint ? h('div', { className: 'prfx-hint' }, p.hint) : null,
+    );
+  };
+
+  ui.muted = function (text) {
+    return h('span', { className: 'prfx-muted' }, text);
+  };
+
+  /* ================================================================
+   * 6. Shared components: modal shell + toast host
+   * ================================================================ */
+
+  /**
+   * Modal shell: PR.Modal primitive ({open,title,onClose,children,footer,width}) when
+   * present, otherwise the local themed fallback (same props).
+   */
+  fx.Modal = function FxModal(props) {
+    var p = props || {};
+    if (typeof PR.Modal === 'function') {
+      return h(
+        PR.Modal,
+        { open: p.open !== false, title: p.title, onClose: p.onClose, footer: p.footer, width: p.width },
+        p.children,
+      );
+    }
+    return h(fx.FallbackModal, p);
+  };
+
+  fx.FallbackModal = function FxFallbackModal(props) {
+    var p = props || {};
+    React.useEffect(
+      function () {
+        if (typeof p.onClose !== 'function') return undefined;
+        function onKeyDown(event) {
+          if (event.key === 'Escape') {
+            event.stopPropagation();
+            p.onClose();
+          }
+        }
+        document.addEventListener('keydown', onKeyDown);
+        return function () {
+          document.removeEventListener('keydown', onKeyDown);
+        };
+      },
+      [p.onClose],
+    );
+    return h(
+      'div',
+      {
+        className: 'prfx-modal-backdrop',
+        onMouseDown: function (event) {
+          if (event.target === event.currentTarget && typeof p.onClose === 'function') p.onClose();
+        },
+      },
+      h(
+        'div',
+        { className: fx.cls('prfx-modal', p.className), role: 'dialog', 'aria-modal': 'true', style: p.width ? { width: p.width } : undefined },
+        h(
+          'div',
+          { className: 'prfx-modal-head' },
+          h('div', { className: 'prfx-modal-title' }, p.title),
+          typeof p.onClose === 'function'
+            ? h('button', { type: 'button', className: 'prfx-iconbtn', title: PR.tf('fx.close'), 'aria-label': PR.tf('fx.close'), onClick: p.onClose }, '×')
+            : null,
+        ),
+        h('div', { className: 'prfx-modal-body' }, p.children),
+        p.footer ? h('div', { className: 'prfx-modal-foot' }, p.footer) : null,
+      ),
+    );
+  };
+
+  fx.ToastHost = function FxToastHost() {
+    var pair = React.useState([]);
+    var items = pair[0];
+    var setItems = pair[1];
+    var seqRef = React.useRef(0);
+    var timerRef = React.useRef([]);
+
+    React.useEffect(function () {
+      var timers = timerRef.current;
+      var off = fx.on('toast', function (payload) {
+        if (!payload || !payload.message) return;
+        seqRef.current += 1;
+        var item = { id: 'fx-toast-' + seqRef.current, message: payload.message, kind: payload.kind || 'info' };
+        setItems(function (previous) {
+          return previous.concat([item]).slice(-4);
+        });
+        var timer = window.setTimeout(function () {
+          setItems(function (previous) {
+            return previous.filter(function (entry) {
+              return entry.id !== item.id;
+            });
+          });
+        }, 2800);
+        timers.push(timer);
+      });
+      return function () {
+        off();
+        for (var i = 0; i < timers.length; i++) window.clearTimeout(timers[i]);
+        timers.length = 0;
+      };
+    }, []);
+
+    if (!items.length) return null;
+    return h(
+      'div',
+      { className: 'prfx-toast-wrap', 'aria-live': 'polite' },
+      items.map(function (item) {
+        return h(
+          'div',
+          {
+            key: item.id,
+            className: fx.cls('prfx-toast', item.kind === 'error' ? 'prfx-toast-error' : item.kind === 'success' ? 'prfx-toast-ok' : ''),
+          },
+          item.message,
+        );
+      }),
+    );
+  };
+
+  /* ================================================================
+   * 7. Feature registration + per-slot error boundary
+   * ================================================================ */
+
+  /**
+   * Feature-level error boundary: a render crash inside one feature slot must not
+   * replace the whole reader page. Reports kind 'render-error' through the host's
+   * clientReport channel (same mechanism as PR.reportClient).
+   */
+  fx.Boundary = class FxBoundary extends React.Component {
+    constructor(props) {
+      super(props);
+      this.state = { error: null };
+    }
+    static getDerivedStateFromError(error) {
+      return { error: error || new Error('feature render error') };
+    }
+    componentDidCatch(error, info) {
+      var label = (this.props && this.props.label) || 'feature';
+      PR.warn('feature ' + label + ' crashed', error);
+      try {
+        PR.reportClient('render-error', label, {
+          message: String((error && error.message) || error),
+          stack: String((error && error.stack) || '').slice(0, 2400),
+          componentStack: String((info && info.componentStack) || '').slice(0, 2400),
+        });
+      } catch (reportError) {
+        /* diagnostics are best effort */
+      }
+    }
+    render() {
+      if (this.state.error) {
+        return h(
+          'span',
+          { className: 'prfx-muted prfx-small', title: String((this.state.error && this.state.error.message) || '') },
+          '[' + ((this.props && this.props.label) || 'feature') + ': ' + PR.tf('fx.failed') + ']',
+        );
+      }
+      return this.props.children;
+    }
+  };
+
+  /** Wrap a feature slot node in the boundary above. */
+  fx.guard = function (label, node) {
+    return h(fx.Boundary, { label: label }, node);
+  };
+
+  fx.registerFeature = function (id, spec) {
+    var feature = Object.assign({ id: id }, spec || {});
+    var registry = PR.features;
+    if (Array.isArray(registry)) {
+      for (var i = 0; i < registry.length; i++) {
+        if (registry[i] && registry[i].id === id) {
+          registry[i] = feature;
+          return feature;
+        }
+      }
+      registry.push(feature);
+      return feature;
+    }
+    if (!registry || typeof registry !== 'object') {
+      registry = {};
+      PR.features = registry;
+    }
+    registry[id] = feature;
+    return feature;
+  };
+
+  /** Latest fctx seen by a feature slot (fallback when a hook is called without one). */
+  fx._latest = null;
+
+  /** <style> node with all feature CSS (rendered once by 80-selection's overlay). */
+  fx.styleNode = function () {
+    return h('style', { key: 'prfx-css' }, fx.css.join('\n'));
+  };
+
+  /* ================================================================
+   * 8. Feature stylesheet (theme tokens only for colors)
+   *
+   * ROUND3: all text sizes are em so the reader/TOC/panels/chat follow the
+   * client-reader UI tier (`--pr-ui-font-size` on .pr-root); no amber anywhere
+   * (diff colours are owned by client-reader 70-styles); chat math containers never
+   * scroll (85-chat.js measures and zooms display formulas to fit) and inline math
+   * keeps baseline alignment instead of sitting high above the text.
+   * ================================================================ */
+
+  fx.css = [];
+
+  fx.css.push(
+    // ---- layout primitives ----
+    '.prfx-btn{display:inline-flex;align-items:center;gap:.4em;border:1px solid var(--dsw-alias-border-l2,#d0d7de);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border-radius:6px;padding:.32em .7em;font-size:.93em;line-height:1.4;cursor:pointer;white-space:nowrap}',
+    '.prfx-btn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2,#f2f4f7)}',
+    '.prfx-btn:disabled{opacity:.55;cursor:not-allowed}',
+    '.prfx-btn-primary{border-color:var(--dsw-alias-brand-primary,#3b6ef6);background:var(--dsw-alias-brand-primary,#3b6ef6);color:#fff}',
+    '.prfx-btn-primary:hover:not(:disabled){filter:brightness(1.06);background:var(--dsw-alias-brand-primary,#3b6ef6)}',
+    '.prfx-btn-danger{color:var(--dsw-alias-state-error-primary,#d93026);border-color:var(--dsw-alias-state-error-primary,#d93026)}',
+    '.prfx-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:1.9em;height:1.9em;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);cursor:pointer;font-size:1em;line-height:1}',
+    '.prfx-iconbtn:hover:not(:disabled){background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-iconbtn:disabled{opacity:.5;cursor:not-allowed}',
+    '.prfx-icon-fallback{font-size:.95em;line-height:1}',
+    '.prfx-muted{color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-hint{color:var(--dsw-alias-label-secondary,#5f6672);font-size:.85em;line-height:1.5;margin-top:.2em}',
+    '.prfx-label{font-size:.85em;font-weight:600;color:var(--dsw-alias-label-secondary,#5f6672);margin-bottom:.2em}',
+    '.prfx-row{display:flex;align-items:center;gap:.5em;flex-wrap:wrap}',
+    '.prfx-col{display:flex;flex-direction:column;gap:.5em}',
+    '.prfx-sep{height:1px;background:var(--dsw-alias-border-l1,#e6e9ef);margin:.5em 0}',
+    // ---- form controls ----
+    '.prfx-select{border:1px solid var(--dsw-alias-border-l2,#d0d7de);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border-radius:6px;padding:.3em .5em;font-size:.93em;max-width:100%;font-family:inherit}',
+    '.prfx-select:focus{outline:2px solid var(--dsw-alias-brand-primary,#3b6ef6);outline-offset:1px}',
+    '.prfx-input,.prfx-textarea{border:1px solid var(--dsw-alias-border-l2,#d0d7de);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border-radius:6px;padding:.4em .5em;font-size:.93em;width:100%;box-sizing:border-box;font-family:inherit}',
+    '.prfx-textarea{min-height:5.5em;resize:vertical;line-height:1.55}',
+    '.prfx-input:focus,.prfx-textarea:focus{outline:2px solid var(--dsw-alias-brand-primary,#3b6ef6);outline-offset:1px}',
+    '.prfx-check{display:inline-flex;align-items:center;gap:.4em;font-size:.93em;cursor:pointer;user-select:none;white-space:nowrap}',
+    '.prfx-check input{accent-color:var(--dsw-alias-brand-primary,#3b6ef6);margin:0}',
+    '.prfx-field{display:flex;flex-direction:column;gap:.15em;margin-bottom:.65em}',
+    // ---- progress + badges ----
+    '.prfx-progress{position:relative;height:6px;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#eef1f5);overflow:hidden;min-width:90px;flex:1 1 90px}',
+    '.prfx-progress-bar{height:100%;background:var(--dsw-alias-brand-primary,#3b6ef6);transition:width .25s ease}',
+    '.prfx-badge{display:inline-flex;align-items:center;gap:.3em;border-radius:999px;padding:.06em .55em;font-size:.85em;background:var(--dsw-alias-bg-layer-2,#eef1f5);color:var(--dsw-alias-label-secondary,#5f6672);white-space:nowrap}',
+    '.prfx-badge-err{background:var(--dsw-alias-state-error-primary,#d93026);color:#fff}',
+    '.prfx-chip{display:inline-flex;align-items:center;gap:.35em;border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329);border-radius:999px;padding:.12em .6em;font-size:.85em;cursor:pointer;white-space:nowrap}',
+    '.prfx-chip:hover{border-color:var(--dsw-alias-brand-primary,#3b6ef6)}',
+    // ---- modal ----
+    '.prfx-modal-backdrop{position:fixed;inset:0;z-index:1200;background:rgba(15,20,30,.38);display:flex;align-items:flex-start;justify-content:center;padding:8vh 16px 16px;overflow:auto}',
+    '.prfx-modal{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l1,#e6e9ef);border-radius:12px;box-shadow:0 18px 50px rgba(10,15,25,.28);width:min(560px,100%);max-height:84vh;display:flex;flex-direction:column;overflow:hidden;font-size:1em}',
+    '.prfx-modal-head{display:flex;align-items:center;justify-content:space-between;gap:.75em;padding:.75em 1em;border-bottom:1px solid var(--dsw-alias-border-l1,#e6e9ef)}',
+    '.prfx-modal-title{font-size:1em;font-weight:600}',
+    '.prfx-modal-body{padding:.85em 1em;overflow:auto;display:flex;flex-direction:column;gap:.15em}',
+    '.prfx-modal-foot{display:flex;align-items:center;justify-content:flex-end;gap:.5em;padding:.6em 1em;border-top:1px solid var(--dsw-alias-border-l1,#e6e9ef)}',
+    // ---- toast ----
+    '.prfx-toast-wrap{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:1500;display:flex;flex-direction:column;gap:8px;align-items:center;pointer-events:none;font-size:1em}',
+    '.prfx-toast{max-width:70vw;background:var(--dsw-alias-bg-layer-2,#2b3340);color:var(--dsw-alias-label-primary,#fff);border:1px solid var(--dsw-alias-border-l2,#4a5363);border-radius:8px;padding:.45em .9em;font-size:.93em;box-shadow:0 8px 24px rgba(10,15,25,.3)}',
+    '.prfx-toast-error{border-color:var(--dsw-alias-state-error-primary,#d93026)}',
+    '.prfx-toast-ok{border-color:var(--dsw-alias-state-success-primary,#1a7f37)}',
+    // ---- spinner ----
+    '.prfx-spin{display:inline-block;width:1em;height:1em;border:2px solid var(--dsw-alias-border-l2,#c7cdd8);border-top-color:var(--dsw-alias-brand-primary,#3b6ef6);border-radius:50%;animation:prfx-spin .8s linear infinite}',
+    '@keyframes prfx-spin{to{transform:rotate(360deg)}}',
+    // ---- ROUND3 E: minimal selection popup (above annotation workspace overlay) ----
+    '.prfx-selpop{position:fixed;z-index:1450;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:9px;box-shadow:0 12px 36px rgba(10,15,25,.26);padding:.55em .7em .5em;display:flex;flex-direction:column;gap:.4em;font-size:1em}',
+    '.prfx-selpop-close{position:absolute;top:2px;right:4px;width:1.2em;height:1.2em;display:flex;align-items:center;justify-content:center;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);font-size:.8em;line-height:1;cursor:pointer;border-radius:4px;padding:0}',
+    '.prfx-selpop-close:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-selpop-loading{display:flex;align-items:center;gap:.4em;color:var(--dsw-alias-label-secondary,#5f6672);font-size:.9em;min-height:1.6em;padding-right:1.2em}',
+    '.prfx-selpop-text{display:flex;flex-direction:column;gap:.3em;max-height:min(42vh,300px);overflow:auto;padding-right:.15em}',
+    '.prfx-selpop-zh{font-size:.98em;line-height:1.7;white-space:normal;word-break:break-word;overflow-wrap:anywhere}',
+    '.prfx-selpop-zh .katex{font-size:1em}',
+    '.prfx-selpop-zh .katex-display{margin:.2em 0;overflow-x:auto;overflow-y:hidden}',
+    '.prfx-selpop-zh .pr-math-display{display:block;text-align:center;overflow-x:auto}',
+    '.prfx-selpop-err{color:var(--dsw-alias-state-error-primary,#d93026);font-size:.9em;line-height:1.5}',
+    '.prfx-selpop-actions{display:flex;align-items:center;justify-content:flex-end;gap:.3em}',
+    // ---- subtle bottom-corner live word count pill for active text selection ----
+    '.prfx-wordcount{position:fixed;bottom:14px;right:20px;z-index:1110;pointer-events:none;user-select:none;padding:4px 11px;border-radius:999px;background:rgba(255,255,255,.78);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(15,23,42,.08);box-shadow:0 2px 10px rgba(15,23,42,.06);color:var(--dsw-alias-label-secondary,#5c6573);font-family:var(--pr-sans,sans-serif);font-size:12px;line-height:1.4;font-variant-numeric:tabular-nums;opacity:.9;animation:pr-fade .12s ease}',
+    '.prfx-wordcount-with-chat{right:calc(var(--pr-right-width,360px) + 20px)}',
+    'body[data-ds-dark-theme] .prfx-wordcount{background:rgba(27,30,36,.78);border-color:rgba(255,255,255,.1);box-shadow:0 2px 12px rgba(0,0,0,.25)}',
+    // ---- minimalist writing-time statistics card & 52-week blue activity heatmap ----
+    '.prfx-stats-card{width:100%;box-sizing:border-box;padding:26px 30px 28px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:14px;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 8px 28px rgba(15,23,42,.05);display:flex;flex-direction:column;gap:18px}',
+    '.prfx-stats-card-modal{border:none;box-shadow:none;padding:6px 4px 10px;background:transparent}',
+    '.prfx-stats-card-embedded{border:none;border-radius:0;box-shadow:none;padding:0;background:transparent}',
+    '.prfx-stats-head{display:flex;align-items:center;justify-content:space-between;gap:12px}',
+    '.prfx-stats-title{font-size:1.45em;font-weight:700;letter-spacing:-.01em;color:var(--dsw-alias-label-primary,#1f2329);margin:0}',
+    '.prfx-stats-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--dsw-alias-bg-layer-2,#f1f3f6)}',
+    '.prfx-stats-seg-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5c6573);font:inherit;font-size:.86em;font-weight:500;padding:5px 13px;border-radius:7px;cursor:pointer;line-height:1.3;transition:background .12s ease,color .12s ease,box-shadow .12s ease}',
+    '.prfx-stats-seg-btn:hover{color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-stats-seg-on{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2329);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.1)}',
+    '.prfx-stats-hero{display:flex;flex-direction:column;gap:8px}',
+    '.prfx-stats-labelrow{display:inline-flex;align-items:center;gap:6px;font-size:.9em;color:var(--dsw-alias-label-secondary,#5c6573)}',
+    '.prfx-stats-info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2,#cbd5e1);font-size:10px;font-style:normal;color:var(--dsw-alias-label-secondary,#5c6573);cursor:help;line-height:1}',
+    '.prfx-stats-bignum{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums;line-height:1.1;margin:2px 0}',
+    '.prfx-stats-num{font-size:2.75em;font-weight:700;letter-spacing:-.025em;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-stats-unit{font-size:.95em;font-weight:500;color:var(--dsw-alias-label-secondary,#5c6573);margin-right:8px}',
+    '.prfx-stats-sub{font-size:.88em;color:var(--dsw-alias-label-secondary,#5c6573);font-variant-numeric:tabular-nums}',
+    '.prfx-stats-divider{height:1px;background:var(--dsw-alias-border-l1,#e5e7eb);width:100%}',
+    '.prfx-stats-activity{display:flex;flex-direction:column;gap:10px}',
+    '.prfx-stats-act-title{font-size:1.05em;font-weight:700;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-stats-act-sub{font-size:.85em;color:var(--dsw-alias-label-secondary,#5c6573);font-variant-numeric:tabular-nums}',
+    '.prfx-heatmap-wrap{overflow-x:auto;padding-bottom:2px;position:relative}',
+    '.prfx-heatmap-stage{position:relative}',
+    '.prfx-heatmap-inner{display:inline-flex;flex-direction:column;gap:5px;min-width:100%}',
+    '.prfx-heatmap-months{position:relative;height:16px;font-size:11px;color:var(--dsw-alias-label-secondary,#64748b);user-select:none}',
+    '.prfx-heatmap-month{position:absolute;top:0;white-space:nowrap}',
+    '.prfx-heatmap-grid{display:grid;grid-auto-flow:column;grid-template-rows:repeat(7,10px);grid-auto-columns:10px;gap:3px;padding:3px 2px}',
+    '.prfx-hm-cell{position:relative;width:10px;height:10px;border-radius:2.5px;background:#ebedf0;transition:transform .1s ease,box-shadow .1s ease;cursor:pointer}',
+    '.prfx-hm-cell:hover,.prfx-hm-cell-active{transform:scale(1.26);z-index:3;box-shadow:0 0 0 1.8px var(--dsw-alias-bg-base,#fff),0 0 0 3.3px rgba(47,111,235,.68)}',
+    '.prfx-hm-empty{background:transparent;pointer-events:none;cursor:default}',
+    '.prfx-hm-l1{background:#c6dcfb}',
+    '.prfx-hm-l2{background:#7ab2f7}',
+    '.prfx-hm-l3{background:#3a84f0}',
+    '.prfx-hm-l4{background:#175cd3}',
+    'body[data-ds-dark-theme] .prfx-hm-cell{background:#252a35}',
+    'body[data-ds-dark-theme] .prfx-hm-empty{background:transparent}',
+    'body[data-ds-dark-theme] .prfx-hm-l1{background:#1b3556}',
+    'body[data-ds-dark-theme] .prfx-hm-l2{background:#224f8c}',
+    'body[data-ds-dark-theme] .prfx-hm-l3{background:#2f6fd1}',
+    'body[data-ds-dark-theme] .prfx-hm-l4{background:#5294ff}',
+    // ---- floating card popover for activity heatmap & 24h curve ----
+    '.prfx-stats-pop{position:absolute;z-index:40;pointer-events:none;min-width:196px;max-width:260px;padding:12px 16px;border-radius:14px;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l1,#e8ecf2);box-shadow:0 12px 32px rgba(15,23,42,.13),0 2px 6px rgba(15,23,42,.05);display:flex;flex-direction:column;gap:8px;transform:translate(-50%,-100%);animation:pr-fade .1s ease;white-space:nowrap}',
+    'body[data-ds-dark-theme] .prfx-stats-pop{box-shadow:0 14px 36px rgba(0,0,0,.45),0 2px 8px rgba(0,0,0,.25);border-color:var(--dsw-alias-border-l2,#353b48)}',
+    '.prfx-stats-pop-head{font-size:.96em;font-weight:700;color:var(--dsw-alias-label-primary,#1f2329);letter-spacing:-.01em}',
+    '.prfx-stats-pop-row{display:flex;align-items:center;justify-content:space-between;gap:16px;font-size:.86em;line-height:1.4}',
+    '.prfx-stats-pop-left{display:inline-flex;align-items:center;gap:7px;color:var(--dsw-alias-label-secondary,#64748b)}',
+    '.prfx-stats-pop-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-brand-primary,#2f6feb);flex:none}',
+    '.prfx-stats-pop-dot-muted{background:var(--dsw-alias-border-l2,#cbd5e1)}',
+    '.prfx-stats-pop-val{font-weight:600;color:var(--dsw-alias-label-primary,#1f2329);font-variant-numeric:tabular-nums}',
+    '.prfx-stats-pop-val-muted{font-weight:500;color:var(--dsw-alias-label-secondary,#64748b)}',
+    '.prfx-stats-pop-sep{height:1px;background:var(--dsw-alias-border-l1,#eef1f6);margin:1px 0}',
+    '.prfx-stats-pop-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:.8em;color:var(--dsw-alias-label-secondary,#64748b);font-variant-numeric:tabular-nums}',
+    '.prfx-stats-pill{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}',
+    '.prfx-stats-live-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary,#2f6feb);flex:none}',
+    // ---- compact sidebar translation status + hover tooltip + settings switches ----
+    '.prfx-side-tx{display:flex;flex-direction:column;gap:5px}',
+    '.prfx-side-tx-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:.82em;line-height:1.35}',
+    '.prfx-side-tx-label{color:var(--dsw-alias-label-secondary,#5c6573);font-weight:500}',
+    '.prfx-side-tx-count{color:var(--dsw-alias-label-secondary,#5c6573);font-family:var(--pr-mono,monospace);font-size:.92em;font-variant-numeric:tabular-nums;margin-left:auto}',
+    '.prfx-side-tx-bar{width:100%}',
+    '.prfx-badge-retry{cursor:pointer;font:inherit;font-size:.86em;border:1px solid rgba(217,48,38,.35);display:inline-flex;align-items:center;gap:3px;transition:background .12s ease,border-color .12s ease,transform .08s ease}',
+    '.prfx-badge-retry:hover:not(:disabled){background:rgba(217,48,38,.16);border-color:rgba(217,48,38,.65)}',
+    '.prfx-badge-retry:active:not(:disabled){transform:scale(.97)}',
+    '.prfx-err-retry{display:block;width:100%;text-align:left;padding:5px 8px;border-radius:7px;border:1px solid rgba(217,48,38,.32);background:rgba(217,48,38,.06);font:inherit;cursor:pointer;transition:background .12s ease,border-color .12s ease}',
+    '.prfx-err-retry:hover{background:rgba(217,48,38,.12);border-color:rgba(217,48,38,.6)}',
+    '.prfx-settings-switches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;padding:6px 0 4px}',
+    '.prfx-label-note{font-weight:400;color:var(--dsw-alias-label-secondary,#64748b);font-size:.9em}',
+    '.prfx-key-row{display:flex;align-items:center;gap:6px}',
+    '.prfx-key-wrap{position:relative;flex:1 1 auto;min-width:0;display:flex;align-items:center}',
+    '.prfx-key-input{padding-right:34px!important;font-family:var(--pr-mono,monospace)}',
+    '.prfx-key-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#64748b);cursor:pointer;padding:0}',
+    '.prfx-key-eye:hover{background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-key-head{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}',
+    // ---- 24-hour smooth spline area chart inside StatsCard ----
+    '.prfx-hourly{display:flex;flex-direction:column;gap:6px;margin-top:4px}',
+    '.prfx-hourly-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.82em;color:var(--dsw-alias-label-secondary,#5c6573);font-variant-numeric:tabular-nums}',
+    '.prfx-hourly-hover{color:var(--dsw-alias-brand-primary,#2f6feb);font-weight:600}',
+    '.prfx-hourly-stage{position:relative;width:100%}',
+    '.prfx-hourly-svg{width:100%;height:112px;display:block;overflow:visible}',
+    '.prfx-hourly-gridline{stroke:var(--dsw-alias-border-l1,#e5e7eb);stroke-width:1;stroke-dasharray:3 3}',
+    '.prfx-hourly-crosshair{stroke:rgba(47,111,235,.32);stroke-width:1;stroke-dasharray:3 3}',
+    '.prfx-hourly-axis{stroke:var(--dsw-alias-border-l1,#e5e7eb);stroke-width:1}',
+    '.prfx-hourly-stroke{fill:none;stroke:var(--dsw-alias-brand-primary,#2f6feb);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}',
+    '.prfx-hourly-xlabel{font-size:10.5px;fill:var(--dsw-alias-label-secondary,#64748b);font-variant-numeric:tabular-nums;user-select:none}',
+    '.prfx-hourly-dot-halo{fill:rgba(47,111,235,.18)}',
+    '.prfx-hourly-dot{fill:var(--dsw-alias-brand-primary,#2f6feb);stroke:var(--dsw-alias-bg-base,#fff);stroke-width:2}',
+    '.prfx-hourly-hit{fill:transparent;cursor:crosshair}',
+    '.prfx-tipwrap{position:relative;display:inline-flex;align-items:center}',
+    '.prfx-tooltip{position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:1200;display:none;flex-direction:column;gap:2px;min-width:190px;max-width:260px;padding:7px 10px;border-radius:8px;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l2,#d0d7de);box-shadow:0 8px 24px rgba(15,23,42,.18);font-size:12px;line-height:1.45;pointer-events:none;white-space:normal}',
+    '.prfx-tooltip strong{font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-tooltip span{color:var(--dsw-alias-label-secondary,#5c6573);font-size:11.5px}',
+    '.prfx-tipwrap:hover .prfx-tooltip,.prfx-tipwrap:focus-within .prfx-tooltip{display:flex}',
+    '.prfx-dict{display:flex;flex-direction:column;gap:.18em;padding-right:1em;max-height:min(46vh,320px);overflow:auto}',
+    '.prfx-dict-head{display:flex;align-items:baseline;gap:.45em;flex-wrap:wrap}',
+    '.prfx-dict-word{font-size:1.08em;font-weight:600}',
+    '.prfx-dict-phonetic{font-size:.88em;color:var(--dsw-alias-label-secondary,#5f6672);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}',
+    '.prfx-dict-pos{font-size:.85em;color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-dict-meanings{list-style:none;margin:.15em 0 0;padding:0;display:flex;flex-direction:column;gap:.12em}',
+    '.prfx-dict-meaning{font-size:.95em;line-height:1.6}',
+    '.prfx-dict-meaning-pos{color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-dict-domain{font-size:.85em;line-height:1.5;color:var(--dsw-alias-label-secondary,#5f6672);border-left:2px solid var(--dsw-alias-border-l2,#d0d7de);padding-left:.5em;margin-top:.2em}',
+    // ---- annotation panel + items ----
+    '.prfx-anno-panel{display:flex;flex-direction:column;gap:.5em;padding:.5em .6em;min-height:0;font-size:1em}',
+    '.prfx-anno-head{display:flex;align-items:center;gap:.4em;justify-content:space-between;flex-wrap:wrap}',
+    '.prfx-anno-group-title{font-size:.85em;font-weight:600;color:var(--dsw-alias-label-secondary,#5f6672);margin:.35em 0 .1em}',
+    '.prfx-anno-item{border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff);border-radius:8px;padding:.5em .6em;display:flex;flex-direction:column;gap:.3em;font-size:.93em}',
+    '.prfx-anno-item:hover{border-color:var(--dsw-alias-border-l2,#d0d7de)}',
+    '.prfx-anno-quote{font-size:.85em;line-height:1.5;color:var(--dsw-alias-label-secondary,#5f6672);border-left:2px solid var(--dsw-alias-border-l2,#d0d7de);padding-left:.5em;max-height:4.5em;overflow:auto;white-space:pre-wrap}',
+    '.prfx-anno-note{white-space:pre-wrap;word-break:break-word;line-height:1.55}',
+    '.prfx-anno-sugg{white-space:pre-wrap;word-break:break-word;line-height:1.55;color:var(--dsw-alias-label-secondary,#5f6672);background:var(--dsw-alias-bg-layer-2,#f2f4f7);border-radius:6px;padding:.3em .5em}',
+    '.prfx-anno-meta{display:flex;align-items:center;gap:.4em;flex-wrap:wrap;font-size:.85em;color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-anno-actions{display:flex;align-items:center;gap:.35em;justify-content:flex-end;flex-wrap:wrap}',
+    '.prfx-anno-empty{color:var(--dsw-alias-label-secondary,#5f6672);font-size:.93em;line-height:1.6;padding:.5em .1em}',
+    // ---- full-featured annotation workspace overlay + bilingual preview + side stash ----
+    '.prfx-anno-overlay{position:fixed;top:0;bottom:0;left:0;right:0;z-index:1150;background:rgba(15,20,30,.32);display:flex;align-items:center;justify-content:center;padding:24px 20px;box-sizing:border-box;overflow:auto}',
+    '.prfx-anno-overlay-with-chat{right:calc(var(--pr-right-width,360px) + 6px)}',
+    '.prfx-anno-dialog{background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l1,#e6e9ef);border-radius:14px;box-shadow:0 20px 60px rgba(10,15,25,.28);width:min(980px,100%);max-height:90vh;display:flex;flex-direction:column;overflow:hidden;font-size:1em}',
+    '.prfx-anno-dialog-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:.65em;padding:.75em 1.1em;border-bottom:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff)}',
+    '.prfx-anno-dialog-titlewrap{display:flex;align-items:center;gap:.55em;min-width:0;flex-wrap:wrap}',
+    '.prfx-anno-dialog-title{font-size:1.05em;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-anno-dirty-badge{font-size:.78em;padding:.08em .5em;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#eef1f5);color:var(--dsw-alias-brand-primary,#2f6feb);font-weight:600}',
+    '.prfx-anno-dialog-head-actions{display:flex;align-items:center;gap:.4em;flex:none}',
+    '.prfx-anno-dialog-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding:.95em 1.15em;display:flex;flex-direction:column;gap:.8em}',
+    '.prfx-anno-dialog-foot{flex:none;display:flex;align-items:center;justify-content:space-between;gap:.6em;padding:.7em 1.15em;border-top:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff);flex-wrap:wrap}',
+    '.prfx-anno-foot-left{display:flex;align-items:center;gap:.45em;font-size:.82em;color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-anno-foot-right{display:flex;align-items:center;gap:.5em;margin-left:auto}',
+    '.prfx-anno-bilingual{display:flex;flex-direction:column;gap:.55em;user-select:text}',
+    '.prfx-anno-dual{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:10px;align-items:stretch}',
+    '@media (max-width:700px){.prfx-anno-dual{grid-template-columns:minmax(0,1fr)}}',
+    '.prfx-anno-pane{border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:10px;background:var(--dsw-alias-bg-base,#fff);padding:.75em .95em;max-height:36vh;overflow-y:auto;min-width:0;display:flex;flex-direction:column;gap:.35em;user-select:text}',
+    '.prfx-anno-pane-tag{font-size:.74em;font-weight:600;letter-spacing:.03em;color:var(--dsw-alias-label-secondary,#64748b);user-select:none}',
+    '.prfx-anno-bilingual-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;margin-bottom:.45em}',
+    '.prfx-anno-en{font-family:var(--pr-serif,Georgia,serif);font-size:max(16px,var(--pr-font-size,16px));line-height:1.75;color:var(--dsw-alias-label-primary,#1f2329);margin:0;white-space:pre-wrap;word-break:break-word;text-align:justify;text-justify:inter-ideograph;hyphens:auto;user-select:text}',
+    '.prfx-anno-zh{font-family:var(--pr-sans,sans-serif);font-size:max(15px,calc(var(--pr-font-size,16px) - .5px));line-height:1.75;color:var(--dsw-alias-label-secondary,#475569);margin:0;white-space:pre-wrap;word-break:break-word;text-align:justify;text-justify:inter-ideograph;user-select:text}',
+    '.prfx-anno-zh-empty{display:flex;align-items:center;justify-content:space-between;gap:.6em;font-size:.86em;color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-anno-note-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;margin-bottom:.25em}',
+    '.prfx-tooltip-right{top:calc(100% + 6px);left:auto;right:0;transform:none}',
+    '.prfx-anno-bilingual .pr-sent{border-radius:3px;padding:1px 0;box-decoration-break:clone;-webkit-box-decoration-break:clone;transition:background .1s ease}',
+    '.prfx-anno-bilingual .pr-sent.pr-hl{background:var(--pr-hl-bg,rgba(64,110,255,.16))}',
+    '.prfx-anno-bilingual .katex{font-size:1em}',
+    '.prfx-anno-quote-toggle{align-self:flex-start;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);font:inherit;font-size:.84em;cursor:pointer;padding:.15em 0;display:inline-flex;align-items:center;gap:.3em}',
+    '.prfx-anno-quote-toggle:hover{color:var(--dsw-alias-brand-primary,#2f6feb)}',
+    '.prfx-anno-textarea-lg{min-height:7.2em;font-size:.98em;line-height:1.65;padding:.55em .7em}',
+    '.prfx-anno-textarea-md{min-height:4.8em;font-size:.96em;line-height:1.6;padding:.5em .7em}',
+    '.prfx-anno-conflict{border:1px solid var(--dsw-alias-state-warn-primary,#b4690e);background:var(--dsw-alias-bg-layer-2,#f2f4f7);border-radius:10px;padding:.75em .9em;display:flex;flex-direction:column;gap:.55em}',
+    '.prfx-anno-conflict-title{font-weight:600;font-size:.94em;color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-anno-conflict-msg{font-size:.88em;line-height:1.55;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-anno-conflict-actions{display:flex;align-items:center;gap:.45em;flex-wrap:wrap}',
+    // ---- floating side stash tab (docked to right edge of reader) ----
+    '.prfx-anno-stash-tab{position:fixed;top:42%;right:0;z-index:1120;display:flex;flex-direction:column;align-items:stretch;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-brand-primary,#2f6feb);border-right:none;border-radius:10px 0 0 10px;box-shadow:-4px 6px 24px rgba(10,15,25,.18);overflow:hidden;max-width:168px;transition:transform .14s ease,box-shadow .14s ease}',
+    '.prfx-anno-stash-tab-with-chat{right:calc(var(--pr-right-width,360px) + 6px)}',
+    '.prfx-anno-stash-tab:hover{box-shadow:-6px 8px 28px rgba(10,15,25,.24)}',
+    '.prfx-anno-stash-main{border:none;background:transparent;color:inherit;font:inherit;cursor:pointer;padding:.65em .75em;display:flex;flex-direction:column;align-items:flex-start;gap:.25em;text-align:left}',
+    '.prfx-anno-stash-main:hover{background:var(--dsw-alias-bg-layer-2,#eef1f6)}',
+    '.prfx-anno-stash-head{display:flex;align-items:center;gap:.38em;font-weight:600;font-size:.88em;color:var(--dsw-alias-brand-primary,#2f6feb);white-space:nowrap}',
+    '.prfx-anno-stash-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-brand-primary,#2f6feb);flex:none}',
+    '.prfx-anno-stash-loc{font-size:.76em;color:var(--dsw-alias-label-secondary,#5f6672);max-width:13em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.prfx-anno-stash-foot{display:flex;align-items:center;border-top:1px solid var(--dsw-alias-border-l1,#e5e7eb)}',
+    '.prfx-anno-stash-subbtn{flex:1 1 auto;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);font:inherit;font-size:.76em;padding:.35em .55em;cursor:pointer;white-space:nowrap}',
+    '.prfx-anno-stash-subbtn:hover{background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-label-primary,#1f2329)}',
+    // ---- in-document marker showing where a stashed annotation belongs ----
+    '.prfx-anno-stashed-mark{display:inline-flex;align-items:center;gap:.45em;margin:.35em 0 .15em;padding:.28em .72em;border:1px dashed var(--dsw-alias-brand-primary,#2f6feb);border-left:3px solid var(--dsw-alias-brand-primary,#2f6feb);border-radius:6px;background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-brand-primary,#2f6feb);font-family:var(--pr-sans,sans-serif);font-size:.82em;font-weight:600;cursor:pointer;line-height:1.4}',
+    '.prfx-anno-stashed-mark:hover{filter:brightness(.97)}',
+    // ---- right-click sentence context menu + single-sentence badges ----
+    '.prfx-ctxmenu{position:fixed;z-index:1480;min-width:196px;max-width:290px;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:10px;box-shadow:0 14px 40px rgba(10,15,25,.24);padding:.35em;display:flex;flex-direction:column;gap:.12em;font-size:.94em;user-select:none}',
+    '.prfx-ctxmenu-preview{padding:.3em .55em .4em;margin-bottom:.15em;border-bottom:1px solid var(--dsw-alias-border-l1,#e5e7eb);font-size:.8em;line-height:1.45;color:var(--dsw-alias-label-secondary,#5f6672);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;word-break:break-word}',
+    '.prfx-ctxmenu-item{display:flex;align-items:center;gap:.55em;width:100%;border:none;background:transparent;color:var(--dsw-alias-label-primary,#1f2329);font:inherit;font-size:.94em;padding:.46em .65em;border-radius:7px;cursor:pointer;text-align:left;line-height:1.35}',
+    '.prfx-ctxmenu-item:hover{background:var(--dsw-alias-bg-layer-2,#eef1f6)}',
+    '.prfx-ctxmenu-item-primary{color:var(--dsw-alias-brand-primary,#2f6feb);font-weight:600}',
+    '.prfx-ctxmenu-sep{height:1px;background:var(--dsw-alias-border-l1,#e5e7eb);margin:.22em .3em}',
+    '.prfx-anno-sent-badge{font-size:.76em;padding:.06em .48em;border-radius:999px;background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-brand-primary,#2f6feb);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);font-weight:600;white-space:nowrap}',
+    '.prfx-anno-ctxpara{margin-top:.55em;padding:.65em .85em;border-radius:8px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);background:var(--dsw-alias-bg-layer-2,#f7f8fa);font-size:.88em;line-height:1.68;color:var(--dsw-alias-label-secondary,#5f6672);max-height:18vh;overflow-y:auto}',
+    '.prfx-anno-ctxpara-hi{background:var(--pr-hl-bg,rgba(64,110,255,.15));color:var(--dsw-alias-label-primary,#1f2329);border-radius:3px;padding:0 2px}',
+    '.pr-sent-annotated{color:#c27803;border-bottom:1.5px dashed rgba(194,120,3,.45)}',
+    'body[data-ds-dark-theme] .pr-sent-annotated{color:#f5b942;border-bottom:1.5px dashed rgba(245,185,66,.5)}',
+    // ---- sleek per-sentence luminous blue frame in main reading pane ----
+    '.pr-sent-ai-replied{background:linear-gradient(180deg,rgba(56,139,253,.09),rgba(47,111,235,.14));box-shadow:0 0 0 1px rgba(47,111,235,.42),0 1px 6px rgba(47,111,235,.12);border-radius:4px;padding:1px 3px;margin:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone;cursor:pointer;transition:background .14s ease,box-shadow .14s ease}',
+    '.pr-sent-ai-replied:hover{background:linear-gradient(180deg,rgba(56,139,253,.15),rgba(47,111,235,.22));box-shadow:0 0 0 1.5px rgba(47,111,235,.72),0 2px 10px rgba(47,111,235,.22)}',
+    '.pr-sent-ai-declined{background:rgba(59,130,246,.07);box-shadow:0 0 0 1px rgba(59,130,246,.32);border-radius:4px;padding:1px 3px;margin:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone;cursor:pointer;transition:background .14s ease,box-shadow .14s ease}',
+    '.pr-sent-ai-declined:hover{background:rgba(59,130,246,.14);box-shadow:0 0 0 1.5px rgba(59,130,246,.6)}',
+    '.pr-sent-ai-applied{border-bottom:1.5px solid rgba(31,136,61,.55);background:rgba(31,136,61,.05);border-radius:3px;cursor:pointer}',
+    '.pr-sent-ai-applied:hover{background:rgba(31,136,61,.11)}',
+    '.pr-sent-ai-followup{background:rgba(124,58,237,.08);box-shadow:0 0 0 1px rgba(124,58,237,.35);border-radius:4px;padding:1px 3px;margin:0 1px;box-decoration-break:clone;-webkit-box-decoration-break:clone;cursor:pointer}',
+    'body[data-ds-dark-theme] .pr-sent-ai-replied{background:linear-gradient(180deg,rgba(91,140,255,.16),rgba(56,139,253,.24));box-shadow:0 0 0 1px rgba(96,165,250,.55),0 1px 8px rgba(59,130,246,.22)}',
+    'body[data-ds-dark-theme] .pr-sent-ai-replied:hover{background:linear-gradient(180deg,rgba(91,140,255,.24),rgba(56,139,253,.32));box-shadow:0 0 0 1.5px rgba(147,197,253,.85),0 2px 12px rgba(59,130,246,.32)}',
+    // ---- floating hover approval pill above blue-framed sentence ----
+    '.prfx-sent-review-tip{position:fixed;z-index:1140;display:inline-flex;align-items:center;gap:.45em;padding:.24em .36em .24em .62em;border-radius:999px;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid rgba(47,111,235,.48);box-shadow:0 8px 26px rgba(15,23,42,.2),0 0 0 1px rgba(47,111,235,.12);font-size:.82em;line-height:1.3;white-space:nowrap;cursor:pointer;animation:pr-fade .1s ease}',
+    '.prfx-sent-review-tip-above::after{content:"";position:absolute;left:-8px;right:-8px;bottom:-10px;height:10px;background:transparent}',
+    '.prfx-sent-review-tip-below::after{content:"";position:absolute;left:-8px;right:-8px;top:-10px;height:10px;background:transparent}',
+    '.prfx-sent-review-tip-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-brand-primary,#2f6feb);flex:none}',
+    '.prfx-sent-review-tip-dot-ok{background:var(--dsw-alias-state-success-primary,#1f883d)}',
+    '.prfx-sent-review-tip-dot-fu{background:#7c3aed}',
+    '.prfx-sent-review-tip-text{color:var(--dsw-alias-label-secondary,#5f6672);max-width:16em;overflow:hidden;text-overflow:ellipsis}',
+    '.prfx-sent-review-tip-btn{border:none;border-radius:999px;background:var(--dsw-alias-brand-primary,#2f6feb);color:#fff;font:inherit;font-weight:600;padding:.22em .72em;cursor:pointer;line-height:1.35}',
+    '.prfx-sent-review-tip-btn:hover{filter:brightness(1.08)}',
+    '.prfx-sent-review-tip-btn-ok{background:var(--dsw-alias-state-success-primary,#1f883d)}',
+    // ---- view switcher pills inside Box 1 of AnnotationEditor ----
+    '.prfx-view-tabs{display:inline-flex;align-items:center;gap:2px;padding:2px;border-radius:7px;background:var(--dsw-alias-bg-layer-2,#eef1f6);border:1px solid var(--dsw-alias-border-l1,#e5e7eb)}',
+    '.prfx-view-tab{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);font:inherit;font-size:.8em;padding:.2em .62em;border-radius:5px;cursor:pointer;line-height:1.35;white-space:nowrap}',
+    '.prfx-view-tab:hover{color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-view-tab-on{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-brand-primary,#2f6feb);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.06)}',
+    '.prfx-tweak-btn{border:1px solid rgba(47,111,235,.4);background:rgba(47,111,235,.07);color:var(--dsw-alias-brand-primary,#2f6feb);font:inherit;font-size:.82em;font-weight:600;padding:.22em .68em;border-radius:6px;cursor:pointer;line-height:1.35;white-space:nowrap;transition:background .12s ease,border-color .12s ease}',
+    '.prfx-tweak-btn:hover{background:rgba(47,111,235,.14);border-color:rgba(47,111,235,.7)}',
+    '.prfx-tweak-btn-on{background:rgba(47,111,235,.16);border-color:var(--dsw-alias-brand-primary,#2f6feb)}',
+    '.prfx-manual-edit-box{margin-top:.65em;padding-top:.6em;border-top:1px dashed var(--dsw-alias-border-l1,#e5e7eb);display:flex;flex-direction:column;gap:.45em}',
+    '.prfx-manual-edit-bar{display:flex;align-items:center;justify-content:space-between;gap:.6em;flex-wrap:wrap}',
+    '.prfx-ai-status-followup{background:rgba(124,58,237,.12);color:#7c3aed}',
+    '.prfx-patch-diff-reading{font-family:var(--pr-serif,Georgia,serif);font-size:max(17px,calc(var(--pr-font-size,16px) + 1px));line-height:1.78;color:var(--dsw-alias-label-primary,#1f2329);white-space:pre-wrap;word-break:break-word;text-align:justify;text-justify:inter-ideograph;hyphens:auto;user-select:text}',
+    // ---- AI reply card, word-level LaTeX diff, approval ✓ & status badges ----
+    '.prfx-ai-status{display:inline-flex;align-items:center;gap:.25em;font-size:.76em;padding:.08em .52em;border-radius:999px;font-weight:600;white-space:nowrap}',
+    '.prfx-ai-status-open{background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-ai-status-replied{background:rgba(47,111,235,.13);color:var(--dsw-alias-brand-primary,#2f6feb)}',
+    '.prfx-ai-status-declined{background:rgba(180,105,14,.13);color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-ai-status-applied{background:rgba(31,136,61,.14);color:var(--dsw-alias-state-success-primary,#1f883d)}',
+    '.prfx-ai-status-rejected{background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-label-secondary,#5f6672);text-decoration:line-through}',
+    '.prfx-ai-card{border:1px solid var(--dsw-alias-brand-primary,#2f6feb);border-radius:10px;background:var(--dsw-alias-bg-base,#fff);padding:.8em .95em;display:flex;flex-direction:column;gap:.55em}',
+    '.prfx-ai-card-applied{border-color:var(--dsw-alias-state-success-primary,#1f883d)}',
+    '.prfx-ai-card-declined{border-color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-ai-card-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;flex-wrap:wrap}',
+    '.prfx-ai-card-title{display:inline-flex;align-items:center;gap:.45em;font-weight:600;font-size:.94em;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-ai-reply{font-size:.95em;line-height:1.68;color:var(--dsw-alias-label-primary,#1f2329);white-space:pre-wrap;word-break:break-word;background:var(--dsw-alias-bg-layer-1,#f7f8fa);border-radius:8px;padding:.55em .75em;border-left:3px solid var(--dsw-alias-brand-primary,#2f6feb)}',
+    '.prfx-ai-card-declined .prfx-ai-reply{border-left-color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-ai-card-applied .prfx-ai-reply{border-left-color:var(--dsw-alias-state-success-primary,#1f883d)}',
+    '.prfx-patch-diff{font-family:var(--pr-mono,ui-monospace,Consolas,monospace);font-size:.86em;line-height:1.65;white-space:pre-wrap;word-break:break-word;background:var(--dsw-alias-bg-layer-1,#f7f8fa);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:.6em .8em;max-height:24vh;overflow-y:auto}',
+    '.prfx-patch-del{background:var(--pr-diff-del-bg,rgba(220,53,69,.11));color:var(--pr-diff-del-color,#b42318);text-decoration:line-through;border-radius:3px;padding:0 2px}',
+    '.prfx-patch-ins{background:var(--pr-diff-ins-bg,rgba(46,160,67,.15));color:var(--dsw-alias-label-primary,#1f2329);border-radius:3px;padding:0 2px}',
+    '.prfx-ai-card-actions{display:flex;align-items:center;gap:.5em;flex-wrap:wrap;padding-top:.15em}',
+    '.prfx-btn-approve{border-color:var(--dsw-alias-state-success-primary,#1f883d)!important;background:var(--dsw-alias-state-success-primary,#1f883d)!important;color:#fff!important;font-weight:600}',
+    '.prfx-btn-approve:hover:not(:disabled){filter:brightness(1.07)}',
+    '.prfx-ai-backup-note{font-size:.78em;color:var(--dsw-alias-label-secondary,#5f6672);font-family:var(--pr-mono,monospace);word-break:break-all}',
+    '.prfx-anno-panel-ai{margin-top:.2em;padding:.35em .5em;border-radius:6px;background:var(--dsw-alias-bg-layer-2,#eef1f6);border-left:2.5px solid var(--dsw-alias-brand-primary,#2f6feb);font-size:.86em;line-height:1.5;color:var(--dsw-alias-label-primary,#1f2329);white-space:pre-wrap;word-break:break-word}',
+    '.prfx-anno-block-marks{display:flex;align-items:center;gap:.45em;flex-wrap:wrap;margin:.3em 0 .1em}',
+    '.prfx-anno-replied-mark{display:inline-flex;align-items:center;gap:.4em;padding:.26em .72em;border:1px solid var(--dsw-alias-brand-primary,#2f6feb);border-left:3px solid var(--dsw-alias-brand-primary,#2f6feb);border-radius:6px;background:rgba(47,111,235,.09);color:var(--dsw-alias-brand-primary,#2f6feb);font-family:var(--pr-sans,sans-serif);font-size:.82em;font-weight:600;cursor:pointer;line-height:1.4}',
+    '.prfx-anno-replied-mark:hover{filter:brightness(.96)}',
+    '.prfx-anno-replied-mark-dec{border-color:var(--dsw-alias-state-warn-primary,#b4690e);background:rgba(180,105,14,.09);color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-anno-replied-mark-ok{border-color:var(--dsw-alias-state-success-primary,#1f883d);background:rgba(31,136,61,.09);color:var(--dsw-alias-state-success-primary,#1f883d)}',
+    '.prfx-toolbar-pending-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-success-primary,#1f883d);margin-right:.2em}',
+    '.prfx-btn-finalize-ready{border-color:rgba(31,136,61,.55)!important;background:rgba(31,136,61,.1)!important;color:var(--dsw-alias-state-success-primary,#1f883d)!important;font-weight:600}',
+    '.prfx-btn-finalize-ready:hover:not(:disabled){background:rgba(31,136,61,.16)!important}',
+    '.prfx-finalize-box{border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:10px;padding:.85em 1em;background:var(--dsw-alias-bg-layer-1,#f7f8fa);display:flex;flex-direction:column;gap:.55em}',
+    '.prfx-finalize-box-ready{border-color:rgba(31,136,61,.45);background:rgba(31,136,61,.06)}',
+    '.prfx-finalize-box-blocked{border-color:rgba(180,105,14,.45);background:rgba(180,105,14,.06)}',
+    '.prfx-finalize-title{font-weight:600;font-size:1em;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-finalize-stats{display:flex;flex-direction:column;gap:.35em;margin-top:.1em}',
+    '.prfx-finalize-stat{display:flex;align-items:center;justify-content:space-between;gap:.6em;font-size:.92em;padding:.3em .55em;border-radius:6px;background:var(--dsw-alias-bg-base,#fff);border:1px solid var(--dsw-alias-border-l1,#e5e7eb)}',
+    '.prfx-finalize-bullets{margin:0;padding-left:1.25em;display:flex;flex-direction:column;gap:.35em;font-size:.92em;line-height:1.6;color:var(--dsw-alias-label-primary,#1f2329)}',
+    // ---- per-section inline deleted sentences (renderDeletedSentences hook) ----
+    '.prfx-diffbox{border:1px solid var(--dsw-alias-border-l1,#e6e9ef);border-left:3px solid var(--dsw-alias-state-error-primary,#d93026);border-radius:6px;padding:.4em .6em;background:var(--dsw-alias-bg-layer-1,#fff);font-size:.93em;margin:.4em 0}',
+    '.prfx-dellist{display:flex;flex-direction:column;gap:.25em;margin-top:.25em}',
+    '.prfx-delrow{display:flex;align-items:flex-start;gap:.5em;padding:.18em .35em;border-radius:5px;background:var(--pr-diff-del-bg,rgba(220,53,69,.08));cursor:pointer}',
+    '.prfx-delrow:hover{filter:brightness(.98)}',
+    '.prfx-deltext{color:var(--pr-diff-del-color,var(--dsw-alias-state-error-primary,#c0392b));text-decoration:line-through;flex:1;line-height:1.5}',
+    '.prfx-delsection{font-size:.85em;color:var(--dsw-alias-label-secondary,#5f6672);white-space:nowrap}',
+    // ---- translation progress strip (82-translation belowToolbar) ----
+    '.prfx-diffstrip{display:flex;align-items:center;gap:.7em;flex-wrap:wrap;padding:.35em .8em;border-bottom:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff);font-size:.93em}',
+    // ---- flash highlight ----
+    '.prfx-flash{animation:prfx-flash 1.6s ease}',
+    '@keyframes prfx-flash{0%,100%{box-shadow:none}25%{box-shadow:0 0 0 3px var(--dsw-alias-brand-primary,#3b6ef6) inset}}',
+    // ---- settings / export bits ----
+    '.prfx-kv{display:flex;align-items:baseline;gap:.5em;font-size:.93em;line-height:1.6;flex-wrap:wrap}',
+    '.prfx-kv b{font-weight:600}',
+    '.prfx-code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.85em;background:var(--dsw-alias-bg-layer-2,#f2f4f7);border-radius:6px;padding:.1em .4em;word-break:break-all}',
+    '.prfx-pre{margin:0;max-height:15em;overflow:auto;background:var(--dsw-alias-bg-layer-2,#f7f8fa);border:1px solid var(--dsw-alias-border-l1,#e6e9ef);border-radius:8px;padding:.5em .6em;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.85em;line-height:1.55;white-space:pre-wrap;word-break:break-word}',
+    '.prfx-err{color:var(--dsw-alias-state-error-primary,#d93026);font-size:.93em;line-height:1.5;white-space:pre-wrap;word-break:break-word}',
+    '.prfx-ok{color:var(--dsw-alias-state-success-primary,#1a7f37);font-size:.93em}',
+    '.prfx-small{font-size:.85em}',
+    '.prfx-settings-section{margin-top:.2em}',
+    // ---- ROUND3 A: settings font-size steppers ----
+    '.prfx-fontctl{display:flex;align-items:center;gap:.45em;flex-wrap:wrap}',
+    '.prfx-fontctl-value{min-width:4.2em;text-align:center;font-variant-numeric:tabular-nums;font-size:.95em}',
+    // ---- ROUND4: VS Code Codex/Copilot-style chat panel (em under --pr-ui-font-size) ----
+    '.prfx-chat{display:flex;flex-direction:column;flex:1 1 auto;height:100%;min-height:0;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);font-size:1em;line-height:1.5}',
+    '.prfx-chat-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:.5em;min-height:44px;padding:0 .7em 0 .9em;border-bottom:1px solid var(--dsw-alias-border-l1,#e6e9ef);position:sticky;top:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff)}',
+    '.prfx-chat-head-title{font-size:1em;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.prfx-chat-head-actions{display:flex;align-items:center;gap:.15em;margin-left:auto}',
+    '.prfx-chat-iconbtn{display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);cursor:pointer;padding:0;line-height:1}',
+    '.prfx-chat-iconbtn:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-chat-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;display:flex;flex-direction:column;padding:.4em 0 0}',
+    '.prfx-chat-empty{margin:auto;width:100%;max-width:22em;padding:1.4em .9em 1.2em;display:flex;flex-direction:column;align-items:center;text-align:center;gap:.35em}',
+    '.prfx-chat-empty-glyph{display:flex;align-items:center;justify-content:center;width:2.4em;height:2.4em;border-radius:50%;background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-secondary,#5f6672);margin-bottom:.15em}',
+    '.prfx-chat-empty-title{font-size:1.05em;font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-chat-empty-sub{font-size:.85em;color:var(--dsw-alias-label-secondary,#5f6672);line-height:1.6}',
+    '.prfx-chat-suggestions{display:flex;flex-wrap:wrap;justify-content:center;gap:.4em;margin-top:.55em}',
+    '.prfx-chat-suggestion{border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);border-radius:999px;padding:.28em .7em;font:inherit;font-size:.8em;line-height:1.4;cursor:pointer;white-space:nowrap}',
+    '.prfx-chat-suggestion:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7);border-color:var(--dsw-alias-border-l2,#d0d7de)}',
+    '.prfx-chat-memory{margin-top:.6em;font-size:.72em;color:var(--dsw-alias-label-secondary,#5f6672);opacity:.8;line-height:1.5}',
+    '.prfx-chat-msg{display:flex;flex-direction:column;max-width:100%}',
+    '.prfx-chat-msg-user{align-items:flex-end;padding:.2em 1.1em .35em}',
+    '.prfx-chat-msg-assistant{padding:12px 16px 2px;gap:0}',
+    '.prfx-chat-timediv{align-self:center;margin:.6em 0 .3em;font-size:.78em;color:var(--dsw-alias-label-secondary,#5f6672);opacity:.85}',
+    '.prfx-chat-bubble{max-width:88%;box-sizing:border-box;border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329);border-radius:14px;padding:10px 14px;font-size:1em;line-height:1.6;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;text-align:left}',
+    '.prfx-chat-streamtext{display:block;white-space:pre-wrap;word-break:break-word;overflow-wrap:anywhere;font-size:1em;line-height:1.75;color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-chat-status{display:flex;align-items:center;gap:.45em;margin:6px 0 14px;font-size:.78em;color:var(--dsw-alias-label-secondary,#5f6672);line-height:1.5;flex-wrap:wrap}',
+    '.prfx-chat-status-error{color:var(--dsw-alias-state-error-primary,#d93026)}',
+    '.prfx-chat-status-text{word-break:break-word}',
+    '.prfx-chat-stopsq{display:inline-flex;align-items:center;justify-content:center;width:1.35em;height:1.35em;border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:4px;background:var(--dsw-alias-bg-layer-2,#f2f4f7);cursor:pointer;padding:0}',
+    '.prfx-chat-stopsq:hover{background:var(--dsw-alias-bg-layer-1,#fff)}',
+    '.prfx-chat-stopsq-glyph{display:block;width:.6em;height:.6em;background:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-chat-retrybtn{border:none;background:transparent;color:var(--dsw-alias-brand-primary,#3b6ef6);font:inherit;font-size:1em;cursor:pointer;padding:0;text-decoration:underline}',
+    '.prfx-chat-mutedtext{color:var(--dsw-alias-label-secondary,#5f6672);font-size:.92em}',
+    '.prfx-chat-md{font-size:1em;line-height:1.75;color:var(--dsw-alias-label-primary,#1f2329);word-break:break-word;overflow-wrap:anywhere}',
+    '.prfx-chat-md p{margin:0 0 .55em;line-height:inherit}',
+    '.prfx-chat-md p:last-child{margin-bottom:0}',
+    '.prfx-chat-md h1,.prfx-chat-md h2,.prfx-chat-md h3,.prfx-chat-md h4,.prfx-chat-md h5{margin:.7em 0 .35em;line-height:1.4;font-size:1.05em;font-weight:600}',
+    '.prfx-chat-md h1{font-size:1.12em}',
+    '.prfx-chat-md strong{font-weight:600}',
+    '.prfx-chat-md ul,.prfx-chat-md ol{margin:.2em 0 .55em;padding-left:1.35em}',
+    '.prfx-chat-md li{margin:.18em 0;line-height:inherit}',
+    '.prfx-chat-md pre{margin:.45em 0;padding:.5em .65em;border-radius:8px;overflow:auto;background:var(--dsw-alias-bg-base,#f7f8fa);border:1px solid var(--dsw-alias-border-l1,#e6e9ef);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.85em;line-height:1.55;white-space:pre;max-height:16em}',
+    '.prfx-chat-md code{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em;background:var(--dsw-alias-bg-base,#f2f4f7);border-radius:4px;padding:1px 4px}',
+    '.prfx-chat-md pre code{padding:0;background:transparent;font-size:inherit}',
+    '.prfx-chat-md a{color:var(--dsw-alias-brand-primary,#3b6ef6);text-decoration:underline}',
+    '.prfx-chat-md blockquote{margin:.4em 0;padding:.1em .7em;border-left:2px solid var(--dsw-alias-border-l2,#d0d7de);color:var(--dsw-alias-label-secondary,#5f6672)}',
+    '.prfx-chat-md hr{border:none;border-top:1px solid var(--dsw-alias-border-l1,#e6e9ef);margin:.7em 0}',
+    // chat math: no scrollbars anywhere; inline keeps baseline, display is measured/zoomed by JS
+    '.prfx-chat-math{margin:0;max-width:100%}',
+    '.prfx-chat-math-inline{display:inline;vertical-align:baseline;max-width:none;overflow:visible;line-height:1.2}',
+    '.prfx-chat-math-inline .katex{font-size:1em;vertical-align:baseline;line-height:1.2}',
+    '.prfx-chat-math-inline .katex-display{display:inline;margin:0}',
+    '.prfx-chat-math-display{display:block;text-align:center;margin:.5em 0;max-width:100%;overflow:visible}',
+    '.prfx-chat-math-display .katex-display{margin:0;overflow:visible;text-align:center}',
+    '.prfx-chat-math-display .katex{font-size:1em}',
+    '.prfx-chat-math-fallback{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.9em;color:var(--dsw-alias-label-secondary,#5f6672);white-space:pre-wrap;overflow-wrap:anywhere}',
+    '.prfx-chat-composer{flex:none;display:flex;flex-direction:column;gap:.3em;padding:12px 14px 14px;border-top:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff)}',
+    '.prfx-chat-ctxrow{display:flex;align-items:center;gap:.3em;flex-wrap:wrap;margin-bottom:.15em}',
+    '.prfx-chat-ctxchip{display:inline-flex;align-items:center;gap:.3em;max-width:100%;padding:.18em .55em;border-radius:999px;border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-secondary,#5f6672);font-size:.8em}',
+    '.prfx-chat-ctxchip-text{max-width:16em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.prfx-chat-ctxremove{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);cursor:pointer;font-size:1em;line-height:1;padding:0}',
+    '.prfx-chat-ctxremove:hover{color:var(--dsw-alias-state-error-primary,#d93026)}',
+    '.prfx-chat-noticeline{font-size:.78em;color:var(--dsw-alias-label-secondary,#5f6672);line-height:1.4}',
+    '.prfx-chat-errorline{font-size:.78em;color:var(--dsw-alias-state-error-primary,#d93026);line-height:1.45;word-break:break-word}',
+    '.prfx-chat-inputwrap{display:flex;flex-direction:column;border:1px solid var(--dsw-alias-border-l1,#e6e9ef);border-radius:14px;background:var(--dsw-alias-bg-base,#fff);transition:border-color .12s ease, box-shadow .12s ease}',
+    '.prfx-chat-inputwrap:focus-within{border-color:var(--dsw-alias-brand-primary,#3b6ef6);box-shadow:0 0 0 1px var(--dsw-alias-brand-primary,#3b6ef6)}',
+    '.prfx-chat-textarea{display:block;width:100%;box-sizing:border-box;min-height:56px;max-height:160px;resize:none;border:none;outline:none;background:transparent;color:var(--dsw-alias-label-primary,#1f2329);padding:.6em .8em .2em;font:inherit;font-size:1em;line-height:1.55;overflow-y:auto}',
+    '.prfx-chat-textarea::placeholder{color:var(--dsw-alias-label-secondary,#5f6672);opacity:.85}',
+    '.prfx-chat-composerbar{display:flex;align-items:center;justify-content:space-between;gap:.4em;padding:0 .45em .4em .55em}',
+    '.prfx-chat-modelwrap{position:relative;display:inline-flex;align-items:center}',
+    '.prfx-chat-modelbtn{display:inline-flex;align-items:center;gap:.25em;max-width:14em;border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5f6672);font:inherit;font-size:.8em;cursor:pointer;padding:.25em .35em;border-radius:6px;line-height:1.3}',
+    '.prfx-chat-modelbtn:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329)}',
+    '.prfx-chat-modelname{max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
+    '.prfx-chat-modeltoggle{font-size:.95em;line-height:1;opacity:.85}',
+    '.prfx-chat-modelmenu{position:absolute;bottom:calc(100% + .4em);left:0;z-index:6;min-width:11em;max-height:16em;overflow-y:auto;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:8px;box-shadow:0 8px 24px rgba(10,15,25,.18);padding:.25em;display:flex;flex-direction:column;gap:.1em}',
+    '.prfx-chat-modelopt{border:none;background:transparent;text-align:left;font:inherit;font-size:.82em;color:var(--dsw-alias-label-primary,#1f2329);padding:.4em .55em;border-radius:6px;cursor:pointer;white-space:nowrap}',
+    '.prfx-chat-modelopt:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7)}',
+    '.prfx-chat-modelopt-active{background:var(--dsw-alias-bg-layer-2,#f2f4f7);font-weight:600}',
+    '.prfx-chat-sendwrap{display:flex;align-items:center}',
+    '.prfx-chat-send{display:inline-flex;align-items:center;justify-content:center;width:2em;height:2em;border:none;border-radius:50%;background:var(--dsw-alias-brand-primary,#3b6ef6);color:#fff;cursor:pointer;padding:0;line-height:1}',
+    '.prfx-chat-send:hover:not(:disabled){filter:brightness(1.08)}',
+    '.prfx-chat-send:disabled{opacity:.45;cursor:not-allowed}',
+    '.prfx-chat-send-stop{background:var(--dsw-alias-label-primary,#1f2329);color:var(--dsw-alias-bg-layer-1,#fff);border-radius:8px}',
+    '.prfx-chat-sendglyph{font-size:1.05em;font-weight:600;line-height:1}',
+    '.prfx-chat-stopglyph{display:block;width:.62em;height:.62em;background:currentColor}',
+  );
+})();

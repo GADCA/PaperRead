@@ -1,0 +1,124 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\graphicspath{{figures/}{figs/}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\half}{\tfrac{1}{2}}
+\newcommand{\figref}[1]{Fig.~\ref{#1}}
+\DeclareMathOperator{\argmin}{argmin}
+\newtheorem{theorem}{Theorem}[section]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{definition}{Definition}[section]
+\newtheorem{assumption}{Assumption}[section]
+\title{Reliable Homing of an Underactuated Quadrotor with Disturbance Observers}
+\author{J.~Smith and M.~Chen}
+\date{March 2024}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+This paper studies reliable homing control for an underactuated quadrotor subject to
+bounded external disturbances. A disturbance observer is combined with a nonlinear
+tracking law, and the closed-loop error is shown to be uniformly ultimately bounded.
+Simulations with wind gusts illustrate the design and confirm the predicted bound.
+\end{abstract}
+
+\begin{keywords}
+quadrotor, disturbance observer, robust control, uniform ultimate boundedness
+\end{keywords}
+
+\section{Introduction}\label{sec:intro}
+Rapid advances in embedded sensing have made small quadrotors practical for inspection
+and delivery tasks \cite{zhou2021,khalil2002}. The main difficulty is that the position
+loop has only four control inputs while the attitude must satisfy an underactuated
+constraint.
+
+A variety of nonlinear controllers have been proposed for this problem, including
+backstepping and sliding-mode designs \cite{khalil2002}. Among them, disturbance-observer
+based schemes are attractive because they require only a bound on the disturbance
+\cite{zhou2021}. The key idea is to estimate the lumped disturbance in the translational
+dynamics and to compensate for it in the inner loop.
+
+The contributions of this paper are summarized as follows.
+\begin{itemize}
+  \item A disturbance observer is designed for the translational dynamics of the quadrotor.
+  \item A saturated tracking law is combined with the observer to guarantee bounded errors.
+  \item The approach is validated in simulation with wind gusts, see \figref{fig:step},
+        reported in Section~\ref{sec:example}.
+\end{itemize}
+
+The controller is evaluated on the model of Section~\ref{sec:model} and the analysis of
+Section~\ref{sec:stability}; simulation details follow in Section~\ref{sec:example}.
+
+\section{Problem Formulation}\label{sec:model}
+\input{chapters/model}
+
+\section{Stability Analysis}\label{sec:stability}
+Let $e = p-p_d$ denote the position error and consider the candidate function
+\begin{equation}\label{eq:lyapunov}
+  V(e,\dot e) = \half e^\top e + \half \dot e^\top \dot e .
+\end{equation}
+The controller uses the observer state $\hat d$ from \eqref{eq:obs} and the reference model
+\begin{align}
+  \dot p &= v, \label{eq:pos} \\
+  \dot v &= -k_v v - k_p e + u + \hat d , \label{eq:vel}
+\end{align}
+where $k_p,k_v>0$ are gains. The closed loop formed by \eqref{eq:pos}, \eqref{eq:vel} and
+the observer \eqref{eq:obs} is the object of the stability analysis below.
+
+\begin{theorem}\label{thm:main}
+If Assumption~\ref{ass:bounded} holds and the observer gain is large enough, then the
+closed loop \eqref{eq:lyapunov} is uniformly ultimately bounded.
+\end{theorem}
+\begin{proof}
+Choose $V$ as in \eqref{eq:lyapunov}. Completing the squares and using the observer error
+bound gives $\dot V \le -\lambda V + c$ for suitable constants $\lambda,c>0$, which proves
+the claim.
+\end{proof}
+
+The following lemma is used in the appendix.
+\begin{lemma}\label{lem:bound}
+For every $\alpha>0$ there exists $c_\alpha>0$ such that
+\[
+  \norm{\hat d - d} \le \alpha \norm{e} + c_\alpha .
+\]
+\end{lemma}
+
+\section{Numerical Example}\label{sec:example}
+\include{chapters/results}
+
+\section{Conclusion}\label{sec:conclusion}
+A disturbance-observer based tracking law for underactuated quadrotors was presented. The
+stability proof relies on a quadratic Lyapunov function and the boundedness of the
+observer error. Future work will address actuator saturation and experiments on a real
+platform.
+
+\section*{Acknowledgments}
+The authors thank the anonymous reviewers for their helpful comments on the manuscript.
+
+\appendix
+\section{Supporting Computations}\label{app:proof}
+This appendix collects the algebraic details behind \eqref{eq:lyapunov}. The estimation
+error satisfies
+\begin{align*}
+  \dot{\tilde d} &= -\frac{1}{\tau}\tilde d - \dot d, \\
+  \tilde d(0) &= d(0) - \hat d(0).
+\end{align*}
+The second equation is used to derive the ultimate bound stated in
+Theorem~\ref{thm:main}.
+
+\begin{thebibliography}{9}
+\bibitem{zhou2021} D.~Zhou and H.~Liu. Disturbance observers for rotorcraft: a survey.
+\emph{Journal of Field Robotics}, 38(2):123--145, 2021.
+\bibitem{khalil2002} H.~K. Khalil. \emph{Nonlinear Systems}. Prentice Hall, third
+edition, 2002.
+\bibitem{smith2023} J.~Smith. Saturated tracking for multirotors. In \emph{Proceedings of
+the American Control Conference}, pages 1--6, 2023.
+\end{thebibliography}
+
+\end{document}

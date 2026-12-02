@@ -1,0 +1,70 @@
+\subsection{System Model}\label{subsec:model}
+The quadrotor is modeled as a rigid body with mass $m$ and inertia matrix $J$. Let
+$p\in\R^3$ denote the position and $\eta\in\R^3$ the attitude. The translational
+dynamics are
+\begin{equation}\label{eq:trans}
+  m\ddot p = -m g e_3 + R(\eta) f + d(t),
+\end{equation}
+where $f$ is the total thrust, $R(\eta)\in SO(3)$ is the rotation matrix, and $d(t)$ is a
+bounded disturbance. The lumped disturbance is estimated with
+\begin{equation}\label{eq:obs}
+  \dot{\hat d} = -\frac{1}{\tau}\hat d
+    + \frac{1}{\tau}\left(m\ddot p + m g e_3 - R(\eta) f\right),
+\end{equation}
+where $\tau>0$ is the observer time constant.
+
+\begin{assumption}\label{ass:bounded}
+The disturbance and its derivative are bounded: $\norm{d(t)}\le \bar d$ and
+$\norm{\dot d(t)}\le \bar{\dot d}$ for all $t\ge 0$.
+\end{assumption}
+
+\subsection{Control Objective}\label{subsec:objective}
+Given a smooth reference trajectory $(p_d,v_d)$, the objective is to drive $e=p-p_d$ to a
+neighborhood of the origin while keeping the thrust within the actuator limits. The
+saturated tracking law is
+\begin{equation*}
+  u = \operatorname{sat}_{u_{max}} \left( -k_p e - k_v \dot e - \hat d \right),
+\end{equation*}
+where $\operatorname{sat}_{u_{max}}$ is the symmetric saturation function.
+Table~\ref{tab:params} lists the parameters used in the simulations.
+
+\begin{table}[t]
+  \centering
+  \caption{Simulation parameters used in the numerical study.}\label{tab:params}
+  \begin{tabular}{lcc}
+    \toprule
+    Parameter & Symbol & Value \\
+    \midrule
+    Mass & $m$ & $1.2$ kg \\
+    Inertia & $J_{xx}$ & $0.021$ kg m$^2$ \\
+    Position gain & $k_p$ & $4.0$ \\
+    Velocity gain & $k_v$ & $3.0$ \\
+    Observer time constant & $\tau$ & $0.05$ s \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+The following definition of the error bound is standard.
+
+\begin{definition}\label{def:uub}
+The origin of the closed loop is uniformly ultimately bounded if for every $\epsilon>0$
+there exist $T(\epsilon)>0$ and $r>0$ such that $\norm{e(t)}\le r$ for all
+$t\ge T(\epsilon)$.
+\end{definition}
+
+The saturation function used in the implementation is short enough to be shown directly.
+\begin{lstlisting}[language=Python]
+def sat(u, umax):
+    return np.clip(u, -umax, umax)
+\end{lstlisting}
+
+The verification script checks the settling property.
+\begin{verbatim}
+error_norm = norm(e)
+assert error_norm < 0.05
+\end{verbatim}
+
+\begin{description}
+  \item[Exogenous disturbance] wind gusts modeled as a sum of sinusoids.
+  \item[Model uncertainty] a $20\%$ error in the mass parameter.
+\end{description}
