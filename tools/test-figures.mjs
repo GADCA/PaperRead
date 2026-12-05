@@ -101,7 +101,7 @@ async function generatePdf(workDir, baseName) {
   await fs.mkdir(workDir, { recursive: true });
   await fs.writeFile(
     texPath,
-    ['\\documentclass{article}', '\\begin{document}', '\\fbox{PaperRead PDF figure conversion test}', '\\end{document}', ''].join(
+    ['\\documentclass{article}', '\\begin{document}', '\\fbox{PaperThink PDF figure conversion test}', '\\end{document}', ''].join(
       '\n',
     ),
     'utf8',

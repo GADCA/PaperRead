@@ -1,5 +1,5 @@
 /**
- * Smoke test for the PaperRead client bundle (client-reader scope, no browser).
+ * Smoke test for the PaperThink client bundle (client-reader scope, no browser).
  *
  * There is no browser/jsdom in this workspace, so this harness:
  *   1. evaluates the generated client.js in a Node `vm` sandbox with a tiny fake
@@ -311,16 +311,16 @@ try {
   console.error('FAIL bundle evaluation threw:', error && error.stack ? error.stack : error);
   process.exit(1);
 }
-ok(!!sandbox.window.PaperReadApp && typeof sandbox.window.PaperReadApp.create === 'function', 'window.PaperReadApp.create exposed');
+ok(!!sandbox.window.PaperThinkApp && typeof sandbox.window.PaperThinkApp.create === 'function', 'window.PaperThinkApp.create exposed');
 
 let PR = null;
 try {
-  PR = sandbox.window.PaperReadApp.create(React);
+  PR = sandbox.window.PaperThinkApp.create(React);
 } catch (error) {
-  console.error('FAIL PaperReadApp.create threw:', error && error.stack ? error.stack : error);
+  console.error('FAIL PaperThinkApp.create threw:', error && error.stack ? error.stack : error);
   process.exit(1);
 }
-ok(!!PR, 'PR instance created by standalone PaperReadApp');
+ok(!!PR, 'PR instance created by standalone PaperThinkApp');
 if (!PR) process.exit(1);
 ok(typeof PR.mount === 'function', 'PR.mount() exposed for standalone bootstrap');
 ok(typeof PR.RootApp === 'function', 'PR.RootApp exposed');
@@ -499,7 +499,7 @@ ok(typeof disposal === 'function', 'mount() returns an unmount disposer');
 
 section('render: onboarding page');
 let html = renderApp('onboarding');
-ok(html.indexOf('PaperRead') >= 0, 'landing renders app name');
+ok(html.indexOf('PaperThink') >= 0, 'landing renders app name');
 ok(html.indexOf('pr-landing') >= 0, 'landing root class rendered');
 ok(html.indexOf('katex.min.css') >= 0, 'KaTeX stylesheet link rendered');
 ok(html.indexOf(PR.t('landing.pick')) >= 0, 'landing pick button label rendered');
@@ -1029,7 +1029,8 @@ ok(diffCss.indexOf('rgba(210,170,40') < 0 && diffCss.indexOf('#fff4d1') < 0, 'no
 ok(/\.pr-sent-mod\{ ?background:transparent\}/.test(diffCss), 'modified sentences render with no background');
 ok(/\.pr-ins\{ ?background:var\(--pr-diff-ins-bg\);color:inherit/.test(diffCss), 'inserted words: light green background, normal text color');
 ok(/\.pr-del\{ color:var\(--pr-diff-del-color\);background:var\(--pr-diff-del-bg\)/.test(diffCss), 'deleted words: red text on light red background');
-ok(/--pr-sel-bg: ?rgba\(37, ?99, ?235, ?\.16\)/.test(diffCss), 'persistent selection uses a distinct blue highlight');
+ok(/\.pr-sent\.pr-selected\{\s*text-decoration:underline/.test(diffCss) && !diffCss.includes('.pr-selected-block'),
+  'persistent selection uses a sentence underline without a block highlight');
 ok(/--pr-sel-line: ?rgba\(37, ?99, ?235, ?\.75\)/.test(diffCss), 'selection underline uses the blue accent');
 PR.getStore().setState({
   prefs: Object.assign({}, PR.getStore().getSnapshot().prefs, { hideDeleted: false }),
@@ -1239,7 +1240,10 @@ html = renderApp('selection-persists');
 ok((html.match(/class="[^"]*pr-selected[^"]*"/g) || []).length >= 2, 'selection survives unrelated store updates');
 actions.setSelection({ blockId: 'fig1', sentenceKeys: [] });
 html = renderApp('selection-block');
-ok(html.indexOf('pr-selected-block') >= 0, 'block-level selection fallback renders pr-selected-block');
+ok(!/class="[^"]*\bpr-selected\b/.test(html), 'unmapped selection has no paragraph shading');
+actions.setSelection({ blockId: 'p1', scope: 'annotation:1:original', sentenceKeys: ['p1:0'], text: 'We study' });
+html = renderApp('selection-annotation-scope');
+ok(html.indexOf('data-selected="1"') < 0, 'an annotation selection does not mark the underlying document');
 PR.getStore().setState({
   translation: {
     jobId: 'seljob2',

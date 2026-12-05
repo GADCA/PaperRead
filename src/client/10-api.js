@@ -1,5 +1,5 @@
 /*
- * PaperRead client RPC layer.
+ * PaperThink client RPC layer.
  *
  * POST /paperread/rpc  { method, params }  with x-paperread-token header.
  * Every call resolves with the handler `data` or rejects with an Error carrying

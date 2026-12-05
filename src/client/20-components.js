@@ -1,5 +1,5 @@
 /*
- * PaperRead generic UI primitives.
+ * PaperThink generic UI primitives.
  *
  * Feature modules must use these instead of raw styled buttons so the whole
  * plugin shares one compact, theme-token driven look:
@@ -20,6 +20,11 @@
       ['path', { d: 'M12 6v14' }],
     ],
     folder: [['path', { d: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z' }]],
+    statistics: [['path', { d: 'M4.5 4.5v15h15M9 15v-4M13 15V7M17 15v-6' }]],
+    clock: [
+      ['circle', { cx: 12, cy: 12, r: 8.5 }],
+      ['path', { d: 'M12 7.5V12l2.8 1.8' }],
+    ],
     reload: [
       ['path', { d: 'M20.5 11a8.5 8.5 0 1 0-2.6 6.1' }],
       ['path', { d: 'M20.5 4.5V11H14' }],
@@ -70,6 +75,11 @@
       ['path', { d: 'M4 20l4.4-1.1L19 8.2a2.1 2.1 0 0 0-3-3L5.4 15.8 4 20z' }],
       ['path', { d: 'M14.6 6.6l2.9 2.9' }],
     ],
+    review: [
+      ['path', { d: 'M7 3h7l4 4v7M14 3v4h4M7 3a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h4M8 10h6M8 14h4' }],
+      ['circle', { cx: 16.5, cy: 17, r: 3 }],
+      ['path', { d: 'M18.7 19.2l2 2' }],
+    ],
     info: [
       ['circle', { cx: 12, cy: 12, r: 9 }],
       ['path', { d: 'M12 11v6M12 7.8h.01' }],
@@ -82,11 +92,22 @@
     arrowRight: [
       ['path', { d: 'M5 12h14M13 6l6 6-6 6' }],
     ],
+    send: [
+      ['path', { d: 'M20.5 3.5 15.2 21l-3.5-7.9L3 9.7l17.5-6.2Z' }],
+      ['path', { d: 'm11.7 13.1 8.8-9.6' }],
+    ],
+    manuscript: [
+      ['path', { d: 'M13 21H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h8l4 4v3M14 3v5h4M8 8h2m-2 4h4m-4 4h2' }],
+      ['path', { d: 'm14 18-.8 3 3-.8 5.1-5.1-2.2-2.2L14 18Z' }],
+    ],
+    message: [['path', { d: 'M20 11.5a7.5 7.5 0 0 1-7.5 7.5h-2l-4.5 2v-3.4A7.5 7.5 0 1 1 20 11.5Z' }]],
     warn: [
       ['path', { d: 'M12 3.2l9.3 16.6H2.7L12 3.2z' }],
       ['path', { d: 'M12 9.5v4.6M12 17.2h.01' }],
     ],
     check: [['path', { d: 'M4.5 12.5l4.7 4.7L19.5 6.8' }]],
+    volume: [['path', { d: 'M11 5L6 9H3v6h3l5 4V5zM15 9a4 4 0 010 6m3-9a8 8 0 010 12' }]],
+    volumeOff: [['path', { d: 'M11 5L6 9H3v6h3l5 4V5zm5 5 5 5m0-5-5 5' }]],
     plus: [['path', { d: 'M12 5v14M5 12h14' }]],
     trash: [['path', { d: 'M4 7h16M9.5 7V4.5h5V7M6 7l1 13.5h10L18 7' }]],
     toc: [['path', { d: 'M4 6h16M4 12h16M4 18h10' }]],
@@ -101,6 +122,13 @@
     panelOpen: [
       ['rect', { x: 3.5, y: 4.5, width: 17, height: 15, rx: 1.5 }],
       ['path', { d: 'M9 4.5v15M13 9.5l2.5 2.5-2.5 2.5' }],
+    ],
+    panelRight: [
+      ['rect', { x: 3.5, y: 4.5, width: 17, height: 15, rx: 2 }],
+      ['path', { d: 'M14 4.5v15M16.8 9h1M16.8 12h1' }],
+    ],
+    clean: [
+      ['path', { d: 'M4.5 14.7 12.8 6.4a2 2 0 0 1 2.8 0l4 4a2 2 0 0 1 0 2.8l-6.3 6.3H8.5l-4-4a.6.6 0 0 1 0-.8zM9.5 10l7 7M13.3 19.5H21' }],
     ],
     file: [
       ['path', { d: 'M6 3h8l4 4v14H6V3z' }],
@@ -156,6 +184,18 @@
     );
   };
 
+  PR.AppIcon = function AppIcon({ size = 36, className }) {
+    const url = (typeof window !== 'undefined' && window.__PAPERREAD_ICON_URL__) || '/paperread/assets/icon-192.png';
+    return h('img', {
+      className: PR.util.cls('pr-app-icon', className),
+      src: url,
+      width: size,
+      height: size,
+      alt: '',
+      draggable: false,
+    });
+  };
+
   PR.Spinner = function Spinner(props) {
     const opts = props || {};
     const size = opts.size || 16;
@@ -164,7 +204,7 @@
       style: { width: size + 'px', height: size + 'px' },
       role: 'status',
       'aria-label': opts.label || PR.t('ui.loading'),
-      title: opts.label || PR.t('ui.loading'),
+      'data-pr-hint': opts.label || PR.t('ui.loading'),
     });
   };
 
@@ -179,14 +219,15 @@
     const rest = {};
     Object.keys(opts).forEach(function (key) {
       if (
-        ['variant', 'size', 'icon', 'iconRight', 'children', 'className', 'title', 'onClick', 'type', 'disabled'].indexOf(
+        ['variant', 'size', 'icon', 'iconRight', 'children', 'className', 'title', 'hintDetail', 'onClick', 'type', 'disabled'].indexOf(
           key,
         ) < 0
       ) {
         rest[key] = opts[key];
       }
     });
-    if (opts.title) rest.title = opts.title;
+    if (opts.title) rest['data-pr-hint'] = opts.title;
+    if (opts.hintDetail) rest['data-pr-hint-detail'] = opts.hintDetail;
     return h(
       'button',
       Object.assign(
@@ -220,9 +261,12 @@
       {
         type: 'button',
         className: PR.util.cls('pr-ibtn', 'pr-ibtn-' + (opts.variant || 'ghost'), opts.active && 'pr-active', opts.className),
-        title: opts.title || undefined,
+        'data-pr-hint': opts.title || undefined,
+        'data-pr-hint-detail': opts.hintDetail || undefined,
         'aria-label': opts.title || opts.label || undefined,
-        'aria-pressed': opts.active ? true : undefined,
+        'aria-pressed': opts.active,
+        'aria-expanded': opts['aria-expanded'],
+        'aria-controls': opts['aria-controls'],
         disabled: !!opts.disabled,
         onClick: opts.onClick,
       },
@@ -238,7 +282,8 @@
       {
         className: PR.util.cls('pr-select', 'pr-select-' + (opts.size || 'sm'), opts.className),
         value: opts.value === undefined || opts.value === null ? '' : String(opts.value),
-        title: opts.title || undefined,
+        'data-pr-hint': opts.title || undefined,
+        'aria-label': opts.title || undefined,
         disabled: !!opts.disabled,
         onChange: function (event) {
           if (opts.onChange) opts.onChange(event.target.value, event);
@@ -254,12 +299,16 @@
     const opts = props || {};
     return h(
       'span',
-      { className: PR.util.cls('pr-toggle-wrap', opts.className), title: opts.title || undefined },
+      { className: PR.util.cls('pr-toggle-wrap', opts.className),
+        'data-pr-hint': opts.title ? opts.label || opts.title : undefined,
+        'data-pr-hint-detail': opts.label && opts.label !== opts.title ? opts.title : undefined,
+      },
       h(
         'button',
         {
           type: 'button',
           role: 'switch',
+          'aria-label': opts.label || opts.title || undefined,
           'aria-checked': !!opts.checked,
           className: PR.util.cls('pr-toggle', opts.checked && 'pr-toggle-on'),
           disabled: !!opts.disabled,
@@ -277,7 +326,7 @@
     const opts = props || {};
     return h(
       'label',
-      { className: PR.util.cls('pr-checkbox', opts.className), title: opts.title || undefined },
+      { className: PR.util.cls('pr-checkbox', opts.className), 'data-pr-hint': opts.title || undefined },
       h('input', {
         type: 'checkbox',
         checked: !!opts.checked,
@@ -312,13 +361,13 @@
       opts.label ? h('span', { className: 'pr-fontctl-label' }, opts.label) : null,
       h(
         'span',
-        { className: 'pr-fontctl', role: 'group', 'aria-label': groupLabel, title: groupLabel },
+        { className: 'pr-fontctl', role: 'group', 'aria-label': groupLabel, 'data-pr-hint': groupLabel },
         h(
           'button',
           {
             type: 'button',
             className: 'pr-fontctl-btn',
-            title: PR.t('toolbar.fontSmaller'),
+            'data-pr-hint': PR.t('toolbar.fontSmaller'),
             'aria-label': PR.t('toolbar.fontSmaller'),
             disabled: value <= min,
             onClick: function () {
@@ -332,7 +381,8 @@
           {
             type: 'button',
             className: 'pr-fontctl-value',
-            title: PR.t('toolbar.fontReset'),
+            'data-pr-hint': PR.t('toolbar.fontReset'),
+            'aria-label': PR.t('toolbar.fontReset'),
             onClick: function () {
               commit(fallback);
             },
@@ -344,7 +394,7 @@
           {
             type: 'button',
             className: 'pr-fontctl-btn',
-            title: PR.t('toolbar.fontLarger'),
+            'data-pr-hint': PR.t('toolbar.fontLarger'),
             'aria-label': PR.t('toolbar.fontLarger'),
             disabled: value >= max,
             onClick: function () {
@@ -373,7 +423,7 @@
     const opts = props || {};
     return h(
       'span',
-      { className: PR.util.cls('pr-pill', 'pr-pill-' + (opts.tone || 'muted'), opts.className), title: opts.title || undefined },
+      { className: PR.util.cls('pr-pill', 'pr-pill-' + (opts.tone || 'muted'), opts.className), 'data-pr-hint': opts.title || undefined },
       opts.children,
     );
   };
@@ -382,6 +432,7 @@
   PR.Modal = function Modal(props) {
     const opts = props || {};
     const open = !!opts.open;
+    const present = PR.useMotionPresence(open);
     React.useEffect(
       function () {
         if (!open) return undefined;
@@ -398,12 +449,15 @@
       },
       [open, opts.onClose],
     );
-    if (!open) return null;
+    if (!present) return null;
     const width = opts.width || 540;
     return h(
       'div',
       {
         className: 'pr-modal-mask',
+        'data-leaving': open ? undefined : 'true',
+        'aria-hidden': open ? undefined : 'true',
+        inert: open ? undefined : '',
         onMouseDown: function (event) {
           if (opts.closeOnMask !== false && event.target === event.currentTarget && opts.onClose) opts.onClose();
         },
@@ -416,12 +470,13 @@
           role: 'dialog',
           'aria-modal': 'true',
           'aria-label': opts.title || '',
+          onKeyDown: opts.onKeyDown,
         },
         h(
           'div',
           { className: 'pr-modal-head' },
           h('div', { className: 'pr-modal-title' }, opts.title || ''),
-          h(PR.IconButton, { icon: 'close', title: PR.t('app.close'), onClick: opts.onClose }),
+          opts.onClose ? h(PR.IconButton, { icon: 'close', title: PR.t('app.close'), onClick: opts.onClose }) : null,
         ),
         h('div', { className: 'pr-modal-body' }, opts.children),
         opts.footer ? h('div', { className: 'pr-modal-foot' }, opts.footer) : null,
@@ -442,7 +497,7 @@
       h('span', { className: 'pr-toast-msg' }, toast.message),
       h(
         'button',
-        { type: 'button', className: 'pr-toast-close', title: PR.t('app.dismiss'), onClick: opts.onDismiss },
+        { type: 'button', className: 'pr-toast-close', 'data-pr-hint': PR.t('app.dismiss'), 'aria-label': PR.t('app.dismiss'), onClick: opts.onDismiss },
         h(PR.Icon, { name: 'close', size: 12 }),
       ),
     );

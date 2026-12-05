@@ -1,5 +1,5 @@
 /*
- * PaperRead standalone client bootstrap (runs last, filename order).
+ * PaperThink standalone client bootstrap (runs last, filename order).
  *
  * - manages persisted light / dark theme (`paperread.theme` + body[data-ds-dark-theme])
  * - manages persisted UI language (`paperread.lang`)
@@ -11,6 +11,7 @@
 
   const KATEX_CSS = '/paperread/assets/katex/katex.min.css';
   const THEME_KEY = 'paperread.theme';
+  const DARK_VARIANT_KEY = 'paperread.darkVariant';
   const LANG_KEY = 'paperread.lang';
 
   PR.katexCssHref = function () {
@@ -20,7 +21,7 @@
   function detectInitialTheme() {
     try {
       const saved = window.localStorage.getItem(THEME_KEY);
-      if (saved === 'dark' || saved === 'light') return saved;
+      if (saved === 'dark' || saved === 'light' || saved === 'comfort') return saved;
     } catch (error) {
       /* ignore */
     }
@@ -38,7 +39,7 @@
   }
 
   function applyThemeDom(theme) {
-    const dark = theme === 'dark';
+    const dark = theme === 'dark' || theme === 'comfort';
     try {
       if (typeof document !== 'undefined') {
         if (document.documentElement) {
@@ -53,7 +54,7 @@
     } catch (error) {
       /* ignore */
     }
-    return dark ? 'dark' : 'light';
+    return dark ? theme : 'light';
   }
 
   PR.theme = {
@@ -61,10 +62,11 @@
       return detectInitialTheme();
     },
     set: function (theme) {
-      const normalized = theme === 'dark' ? 'dark' : 'light';
+      const normalized = theme === 'comfort' ? 'comfort' : theme === 'dark' ? 'dark' : 'light';
       applyThemeDom(normalized);
       try {
         window.localStorage.setItem(THEME_KEY, normalized);
+        if (normalized !== 'light') window.localStorage.setItem(DARK_VARIANT_KEY, normalized);
       } catch (error) {
         /* ignore */
       }
@@ -74,7 +76,14 @@
     },
     toggle: function () {
       const current = PR._store ? PR._store.getSnapshot().theme : detectInitialTheme();
-      return PR.theme.set(current === 'dark' ? 'light' : 'dark');
+      if (current !== 'light') return PR.theme.set('light');
+      let resume = 'dark';
+      try {
+        if (window.localStorage.getItem(DARK_VARIANT_KEY) === 'comfort') resume = 'comfort';
+      } catch {
+        /* Storage is optional. */
+      }
+      return PR.theme.set(resume);
     },
   };
 
@@ -110,7 +119,7 @@
     return h(PR.ErrorBoundary, null, h(PR.LayoutApp));
   };
 
-  /** Mount the standalone PaperRead web application into a DOM element. */
+  /** Mount the standalone PaperThink web application into a DOM element. */
   PR.mount = function (container, ReactDOMLib) {
     initLanguage();
     const initialTheme = applyThemeDom(detectInitialTheme());
@@ -120,6 +129,7 @@
     const App = PR.RootApp || PR.LayoutApp;
     let reactRoot = null;
     if (container && ReactDOMLib) {
+      PR.motion.flushScreen = ReactDOMLib.flushSync;
       if (typeof ReactDOMLib.createRoot === 'function') {
         reactRoot = ReactDOMLib.createRoot(container);
         reactRoot.render(h(App));

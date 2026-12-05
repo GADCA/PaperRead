@@ -1,4 +1,4 @@
-# PaperRead Round 2 — 用户反馈修复与功能新增（契约补充）
+# PaperThink Round 2 — 用户反馈修复与功能新增（契约补充）
 
 用户用真实论文工程 `<paper-root>`（elsarticle 模板，main.tex + figures/.pdf + .bib + git 历史）实测后提出以下问题/需求。第 1 轮代码基线在 `paperread-plugin/`；本轮所有改动必须保持既有测试通过并新增覆盖。
 
@@ -77,7 +77,7 @@
 - 弹窗仍支持复制/标注选中；宽度自适应，长句可滚动。
 
 ### G. 右侧 AI 对话面板（新功能，client-features + host chat + client-reader 布局）
-目标：像 Codex 侧栏一样，在 PaperRead 页面右侧与论文对话（默认最新模型），选中段落/句子可作为上下文自动加入。
+目标：像 Codex 侧栏一样，在 PaperThink 页面右侧与论文对话（默认最新模型），选中段落/句子可作为上下文自动加入。
 1. **Host**（owner: translate 写 `lib/host/chat.js`；Lead 在 rpc.js 接路由）：
    - 模型发现：`GET https://api.deepseek.com/models`（用现有 key 解析），缓存；当前账号可用 `deepseek-flash`, `deepseek-v4-pro`；默认 `deepseek-v4-pro`（用户所说 V4.1 = 最新模型；若账号后续暴露 v4.1 自动优先匹配包含 `v4` 的最新项）。设置可改 `chatModel`（settings.js 增加字段 `chatModel` 默认 `deepseek-v4-pro`）。
    - `buildChatMessages({messages, context})`：system prompt = 控制科学与工程论文阅读助手；中文回答；公式用 $...$ LaTeX；结合论文上下文回答，不要编造不存在的公式编号；上下文块包含：论文标题、章节大纲、当前聚焦小节路径、选中片段（含所在章节/行号/块 ID）、用户消息（最近 ≤12 条历史，单条截断）。

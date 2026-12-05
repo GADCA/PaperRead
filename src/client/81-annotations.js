@@ -1,5 +1,5 @@
 /**
- * PaperRead feature — annotations (标注) + AI review collaboration & approval UX.
+ * PaperThink feature — annotations (标注) + AI review collaboration & approval UX.
  *
  * Registers PR.features.annotations (order 10):
  *   toolbar(fctx)       “标注 N (待审 M)” button + “复制 AI 审阅指令” button
@@ -62,13 +62,13 @@
 
   function findSentenceAnnotation(fctx, blockId, sentenceId) {
     if (!sentenceId) return null;
-    var list = fx.annotationsOf(fctx);
-    for (var i = 0; i < list.length; i++) {
-      var item = list[i];
-      if (!item) continue;
-      if (item.sentenceId === sentenceId && (!blockId || item.blockId === blockId)) return item;
-    }
-    return null;
+    return fx.annotationsOf(fctx).filter(function (item) {
+      return PR.annotationSentenceIds(item).includes(sentenceId) &&
+        (!blockId || (item.anchorBlockIds || [item.blockId]).includes(blockId));
+    }).sort(function (left, right) {
+      const byStatus = Number(left.status === 'applied') - Number(right.status === 'applied');
+      return byStatus || String(right.updatedAt || '').localeCompare(String(left.updatedAt || ''));
+    })[0] || null;
   }
 
   function findBlockAnnotations(fctx, blockId) {
@@ -76,7 +76,9 @@
     var list = fx.annotationsOf(fctx);
     var out = [];
     for (var i = 0; i < list.length; i++) {
-      if (list[i] && list[i].blockId === blockId) out.push(list[i]);
+      const item = list[i];
+      if (item && item.anchorState !== 'unresolved' && item.status !== 'rejected' &&
+        (item.anchorBlockIds || [item.blockId]).includes(blockId)) out.push(item);
     }
     return out;
   }
@@ -141,12 +143,23 @@
     );
   }
 
+  function canRestorePreviousProposal(annotation) {
+    if (!isFollowUpAnnotation(annotation)) return false;
+    const archived = annotation.aiHistory?.at(-1);
+    return archived?.decision === 'modified' && hasApplicablePatch({ aiResponse: archived });
+  }
+
+  function canSaveEmptyNote(annotation) {
+    return annotation?.status === 'replied' || annotation?.status === 'applied' || canRestorePreviousProposal(annotation);
+  }
+
   function statusBadgeSpec(annotation) {
     var status = (annotation && annotation.status) || 'open';
     var ai = annotation && annotation.aiResponse;
-    if (status === 'applied') return { cls: 'prfx-ai-status-applied', label: PR.tf('fx.aiStatusApplied') };
+    if (status === 'applied') return { cls: 'prfx-ai-status-applied', label: PR.tf(annotation.coveredBy ? 'fx.aiCoveredByMerge' : 'fx.aiStatusApplied') };
     if (status === 'rejected') return { cls: 'prfx-ai-status-rejected', label: PR.tf('fx.aiStatusRejected') };
     if (status === 'replied' || ai) {
+      if (annotation.patchIssue) return { cls: 'prfx-ai-status-followup', label: PR.tf('fx.aiSourceConflict') };
       if (ai && ai.decision === 'modified') return { cls: 'prfx-ai-status-replied', label: PR.tf('fx.aiStatusRepliedMod') };
       return { cls: 'prfx-ai-status-declined', label: PR.tf('fx.aiStatusRepliedDec') };
     }
@@ -167,7 +180,7 @@
       guide +
       '，然后按协议处理 ' +
       json +
-      ' 中所有 status 为 "open" 的批注并写回 aiResponse（严禁直接修改论文原始 .tex 文件；如建议修改请提供精确匹配的 originalLatex、proposedLatex 及可选的 proposedZh，如认为批注有误请设 decision 为 "declined" 并在 reply 中说明原因；注意处理带 needsRevision 标记的二次重改条目）。写完保存即可，我会在 PaperRead 中实时查看并审批合入。'
+      ' 中所有 status 为 "open" 的批注并写回 aiResponse（严禁直接修改论文原始 .tex 文件；如建议修改请提供精确匹配的 originalLatex、proposedLatex 及可选的 proposedZh，如认为批注有误请设 decision 为 "declined" 并在 reply 中说明原因；注意处理带 needsRevision 标记的二次重改条目）。写完保存即可，我会在 PaperThink 中实时查看并审批合入。'
     );
   }
 
@@ -254,6 +267,15 @@
       });
   }
 
+  function resolveDraftTarget(fctx, draft) {
+    if (draft.anchorMissing || (draft.docKey && draft.docKey !== docKeyOf(fctx))) return null;
+    const doc = fx.doc(fctx);
+    if (!doc || !draft.docHash || draft.docHash === doc.hash) return draft;
+    const saved = draft.annotationId && findAnnotationById(fctx, draft.annotationId);
+    const target = saved || PR.reanchorAnnotations(doc, [{ ...draft, quote: draft.initQuote || draft.quote }])[0];
+    return target && target.anchorState !== 'unresolved' ? target : null;
+  }
+
   function persistAnnotationDraft(fctx, draft, values) {
     var quote = String(values.quote || '').trim();
     var note = String(values.note || '').trim();
@@ -262,34 +284,43 @@
     if (!projectRoot || !relPath) {
       return Promise.reject(new Error(PR.tf('fx.annotationNoProject')));
     }
+    const currentFctx = PR.getFctx();
+    const doc = fx.doc(currentFctx) || fx.doc(fctx);
+    const target = resolveDraftTarget(currentFctx, draft);
+    if (!target) return Promise.reject(new Error(PR.tf('fx.annotationUnlocatedHelp')));
+    const existing = findAnnotationById(currentFctx, draft.annotationId);
     var annotation = {
-      blockId: draft.blockId,
-      file: draft.file || relPath,
-      sectionPath: Array.isArray(draft.sectionPath) ? draft.sectionPath : [],
-      line: Number(draft.line) || 0,
+      blockId: target.blockId,
+      file: target.file || relPath,
+      sectionPath: Array.isArray(target.sectionPath) ? target.sectionPath : [],
+      line: Number(target.line) || 0,
       quote: quote,
       note: note,
-      suggestion: '',
+      suggestion: values.retryProposal ? values.suggestion || '' :
+        existing?.status === 'applied' ? existing.revisionFeedback?.suggestion ?? existing.suggestion ?? '' : '',
     };
-    if (draft.sentenceId) annotation.sentenceId = draft.sentenceId;
+    if (target.sentenceId) {
+      annotation.sentenceId = target.sentenceId;
+      annotation.sourceAnchor = PR.annotationSourceAnchor(doc, target.sentenceId);
+    }
     if (draft.annotationId) annotation.id = draft.annotationId;
     markSelfWrite();
     return PR.api
-      .call('saveAnnotation', { projectRoot: projectRoot, relPath: relPath, annotation: annotation })
-      .then(function () {
+      .call('saveAnnotation', { projectRoot: projectRoot, relPath: relPath, annotation: annotation, retryProposal: values.retryProposal })
+      .then(function (result) {
         markSelfWrite();
-        return refreshAnnotations(fctx, true);
+        return refreshAnnotations(fctx, true).then(function () { return result; });
       });
   }
 
-  function approveAndApplyPatch(fctx, annotationId, customProposedLatex) {
+  function approveAndApplyPatch(fctx, annotationId, customProposedLatex, proposalVersion) {
     var projectRoot = fx.projectRoot(fctx);
     var relPath = fx.relPath(fctx);
     if (!projectRoot || !relPath || !annotationId) {
       return Promise.reject(new Error(PR.tf('fx.annotationNoProject')));
     }
     markSelfWrite();
-    var params = { projectRoot: projectRoot, relPath: relPath, id: annotationId };
+    var params = { projectRoot: projectRoot, relPath: relPath, id: annotationId, proposalVersion: proposalVersion };
     if (typeof customProposedLatex === 'string' && customProposedLatex.length > 0) {
       params.proposedLatex = customProposedLatex;
     }
@@ -310,7 +341,7 @@
       });
   }
 
-  function revertAppliedPatch(fctx, annotationId) {
+  function revertAppliedPatch(fctx, annotationId, revisionNote) {
     var projectRoot = fx.projectRoot(fctx);
     var relPath = fx.relPath(fctx);
     if (!projectRoot || !relPath || !annotationId) {
@@ -318,7 +349,7 @@
     }
     markSelfWrite();
     return PR.api
-      .call('revertAnnotationPatch', { projectRoot: projectRoot, relPath: relPath, id: annotationId })
+      .call('revertAnnotationPatch', { projectRoot: projectRoot, relPath: relPath, id: annotationId, revisionNote: revisionNote })
       .then(function (result) {
         markSelfWrite();
         return refreshAnnotations(fctx, true).then(function () {
@@ -334,7 +365,7 @@
       });
   }
 
-  function acknowledgeDecline(fctx, annotationId) {
+  function acknowledgeDecline(fctx, annotationId, unlocated, keepCurrentVersion) {
     var projectRoot = fx.projectRoot(fctx);
     var relPath = fx.relPath(fctx);
     if (!projectRoot || !relPath || !annotationId) {
@@ -342,7 +373,8 @@
     }
     markSelfWrite();
     return PR.api
-      .call('rejectAnnotationProposal', { projectRoot: projectRoot, relPath: relPath, id: annotationId, reopen: false })
+      .call('rejectAnnotationProposal', { projectRoot: projectRoot, relPath: relPath, id: annotationId, reopen: false,
+        unlocated: unlocated, keepCurrentVersion: keepCurrentVersion })
       .then(function (result) {
         markSelfWrite();
         return refreshAnnotations(fctx, true).then(function () {
@@ -371,6 +403,8 @@
           else if (node.tex) out.push('$' + node.tex + '$');
           break;
         case 'ref':
+          out.push(node.label ? '\\' + (node.kind === 'eqref' ? 'eqref' : 'ref') + '{' + node.label + '}' : node.text || '');
+          break;
         case 'cite':
           out.push(node.text || '');
           break;
@@ -417,6 +451,13 @@
       });
     }
     return [];
+  }
+
+  function annotationBlockQuote(block) {
+    if (!block) return '';
+    if (block.t === 'theorem') return (block.blocks || []).map(annotationBlockQuote).filter(Boolean).join(' ');
+    const text = getBlockSentenceGroups(block).map(group => runsReadableText(group.runs)).filter(Boolean).join(' ');
+    return text || fx.model.blockPlainText(block).replace(/\s+/g, ' ').trim();
   }
 
   function unitSid(blockId, group, sentence) {
@@ -471,7 +512,7 @@
           var to = sent.r1 == null ? from : Number(sent.r1);
           var slice = (group.runs || []).slice(from, to + 1);
           return {
-            blockId: resolvedBlockId,
+            blockId: ownerId,
             ownerId: ownerId,
             sid: sid,
             entry: entry,
@@ -483,8 +524,8 @@
             readableText: runsReadableText(slice) || String(sent.text || '').trim(),
             sectionPath: entry.sectionPath || [],
             sectionId: (entry.section && entry.section.id) || entry.block.sectionId || '',
-            line: entry.block.line || 0,
-            file: entry.block.file || '',
+            line: owner.line || entry.block.line || 0,
+            file: owner.file || entry.block.file || '',
           };
         }
       }
@@ -513,41 +554,32 @@
           break;
         }
       }
-      if (!existing) {
-        for (var j = 0; j < blockAnns.length; j++) {
-          if (blockAnns[j].status === 'replied') {
-            existing = blockAnns[j];
-            sentenceId = existing.sentenceId || '';
-            break;
-          }
-        }
-      }
     }
 
+    var doc = fctx ? fx.doc(fctx) : null;
+    const stashTarget = ui.stashed && resolveDraftTarget(fctx, ui.stashed);
     if (
-      ui.stashed &&
-      ui.stashed.blockId === blockId &&
-      String(ui.stashed.sentenceId || '') === sentenceId &&
-      (!currentDocKey || !ui.stashed.docKey || ui.stashed.docKey === currentDocKey) &&
+      stashTarget &&
+      stashTarget.blockId === blockId &&
+      String(stashTarget.sentenceId || '') === sentenceId &&
       (!opts.annotationId || opts.annotationId === ui.stashed.annotationId)
     ) {
       reopenStashed(fctx);
       return;
     }
 
-    var doc = fctx ? fx.doc(fctx) : null;
-    var resolvedSentence = doc && sentenceId ? resolveSentenceBySid(doc, blockId, sentenceId) : null;
-    var resolvedBlockId = blockId || (resolvedSentence && resolvedSentence.blockId) || (existing && existing.blockId) || '';
-    var entry = (resolvedSentence && resolvedSentence.entry) || (doc && resolvedBlockId ? fx.model.findEntry(doc, resolvedBlockId) : null);
+    var anchorMissing = !!(existing && existing.anchorState === 'unresolved');
+    var resolvedSentence = !anchorMissing && doc && sentenceId ? resolveSentenceBySid(doc, blockId, sentenceId) : null;
+    var resolvedBlockId = resolvedSentence?.ownerId || blockId || (existing && existing.blockId) || '';
+    var entry = (resolvedSentence && resolvedSentence.entry) || (!anchorMissing && doc && resolvedBlockId ? fx.model.findEntry(doc, resolvedBlockId) : null);
 
     var seedQuote = quote || '';
     if (!seedQuote && resolvedSentence) seedQuote = resolvedSentence.readableText;
     if (!seedQuote && entry && entry.block) {
-      seedQuote = fx.model.blockPlainText(entry.block).replace(/\s+/g, ' ').trim();
-      if (seedQuote.length > 1600) seedQuote = seedQuote.slice(0, 1600);
+      seedQuote = annotationBlockQuote(entry.block);
     }
     var initQuote = existing ? existing.quote || '' : seedQuote;
-    var initNote = existing ? existing.note || '' : '';
+    var initNote = existing?.revisionFeedback?.note ?? existing?.note ?? '';
     var sourceFile =
       (existing && existing.file) ||
       (resolvedSentence && resolvedSentence.file) ||
@@ -559,6 +591,7 @@
     ui.editor = {
       seq: editorSeq,
       docKey: currentDocKey,
+      docHash: doc && doc.hash,
       blockId: resolvedBlockId,
       sentenceId: sentenceId,
       file: sourceFile,
@@ -570,6 +603,8 @@
       sectionPath: existing && Array.isArray(existing.sectionPath) ? existing.sectionPath : entry ? entry.sectionPath : [],
       line: existing && existing.line ? existing.line : entry && entry.block ? entry.block.line : 0,
       fromStash: false,
+      anchorMissing: anchorMissing,
+      sourceAnchor: PR.annotationSourceAnchor(doc, anchorMissing ? '' : sentenceId),
       fctx: fctx,
     };
     emitUi();
@@ -583,20 +618,29 @@
   function reopenStashed(fctx) {
     if (!ui.stashed) return;
     var s = ui.stashed;
+    const context = fctx || fx._latest;
+    const target = resolveDraftTarget(context, s);
+    if (!target) {
+      fx.toastFor(context, PR.tf('fx.annotationUnlocatedHelp'), 'error');
+      return;
+    }
+    const doc = fx.doc(context);
     editorSeq += 1;
     ui.editor = {
       seq: editorSeq,
       docKey: s.docKey || docKeyOf(fctx || fx._latest),
-      blockId: s.blockId,
-      sentenceId: s.sentenceId || '',
-      file: s.file || fx.relPath(fctx || fx._latest) || '',
+      docHash: doc && doc.hash,
+      blockId: target.blockId,
+      sentenceId: target.sentenceId || '',
+      file: target.file || fx.relPath(context) || '',
       quote: s.quote,
       note: s.note,
       initQuote: s.initQuote,
       initNote: s.initNote,
       annotationId: s.annotationId,
-      sectionPath: Array.isArray(s.sectionPath) ? s.sectionPath.slice() : [],
-      line: s.line || 0,
+      sectionPath: Array.isArray(target.sectionPath) ? target.sectionPath.slice() : [],
+      line: target.line || 0,
+      sourceAnchor: PR.annotationSourceAnchor(doc, target.sentenceId),
       fromStash: true,
       fctx: fctx || fx._latest || null,
     };
@@ -610,6 +654,8 @@
   }
 
   function openPanel() {
+    const fctx = PR.getFctx();
+    if (fx.state(fctx).prefs?.tocCollapsed) fx.actions(fctx).setPref('tocCollapsed', false);
     ui.panelOpen = true;
     emitUi();
   }
@@ -645,6 +691,7 @@
 
   PR.annotations = {
     openEditor: openEditor,
+    isEditorOpen: function () { return !!ui.editor; },
     openSentenceEditor: openSentenceEditor,
     closeEditor: closeEditor,
     reopenStashed: reopenStashed,
@@ -657,6 +704,10 @@
     openFinalize: openFinalize,
     approvePatch: approveAndApplyPatch,
     revertPatch: revertAppliedPatch,
+    jumpToReview: function (fctx, id) {
+      const annotation = findAnnotationById(fctx, id);
+      if (annotation) jumpToReview(fctx, annotation);
+    },
     refresh: function (fctx) {
       return refreshAnnotations(fctx || fx._latest, false);
     },
@@ -695,18 +746,78 @@
     };
   }
 
+  function showReviewTarget(annotation) {
+    const reader = PR.appContext?.readerEl();
+    const block = fx.dom.findBlockEl(annotation.blockId);
+    if (!reader || !block || !reader.contains(block)) return false;
+    const sid = PR.annotationSentenceIds(annotation)[0];
+    const sentence = sid && Array.from(block.querySelectorAll('.pr-sent[data-sid]'))
+      .find(node => node.getAttribute('data-sid') === sid);
+    const target = sentence || block.querySelector('.pr-block-body > .pr-p') || block;
+    target.scrollIntoView({ behavior: PR.motion.scroll(), block: 'center', inline: 'nearest' });
+    fx.dom.flash(target, 'prfx-review-pulse');
+    return true;
+  }
+
+  function jumpToReview(fctx, annotation) {
+    const showEditor = () => openEditor(annotation.blockId, annotation.quote, {
+      fctx: PR.getFctx(), annotationId: annotation.id, sentenceId: annotation.sentenceId || '',
+    });
+    if (annotation.anchorState === 'unresolved') return showEditor();
+    if (showReviewTarget(annotation)) return;
+    const state = fx.state(fctx);
+    const actions = fx.actions(fctx);
+    if (state.focusSectionId) actions.showFullDocument();
+    if (state.mode === 'diff' && state.prefs.onlyChanges) actions.setPref('onlyChanges', false);
+    window.requestAnimationFrame(() => {
+      if (docKeyOf(PR.getFctx()) !== docKeyOf(fctx)) return;
+      if (!showReviewTarget(annotation)) showEditor();
+    });
+  }
+
+  function jumpToLatestReview(fctx) {
+    const receivedAt = item => Date.parse(item.aiResponse?.repliedAt) || Date.parse(item.updatedAt) || Date.parse(item.createdAt) || 0;
+    const latest = fx.annotationsOf(fctx).filter(item => item.status === 'replied').sort((a, b) =>
+      receivedAt(b) - receivedAt(a) ||
+      String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')) || b.id.localeCompare(a.id))[0];
+    if (latest) jumpToReview(fctx, latest);
+    else fx.toastFor(fctx, PR.tf('fx.aiNoPendingReview'), 'info');
+  }
+
   function AnnotationsToolbar(props) {
     var fctx = props.fctx;
     fx.useSignal('annotations');
     fx.useSignal('annotations-ui');
-    var list = fx.annotationsOf(fctx);
-    var stats = summarizeAnnotationCounts(list);
-    var count = stats.total;
-    var pendingReview = stats.replied;
+    const { total, replied } = summarizeAnnotationCounts(fx.annotationsOf(fctx));
+    return fx.ui.button(
+      {
+        size: 'sm',
+        className: 'prfx-toolbar-review',
+        title: PR.tf('fx.aiJumpLatestReview'),
+        onClick: () => jumpToLatestReview(PR.getFctx()),
+      },
+      replied > 0 ? h(React.Fragment, null,
+        h('span', { className: 'prfx-toolbar-pending-dot', 'aria-hidden': 'true' }),
+        PR.tf('fx.annotationBadge', { n: total }) + ' · ' + PR.tf('fx.aiPendingBadge', { n: replied }),
+      ) : PR.tf('fx.annotationBadge', { n: total }),
+    );
+  }
+
+  function ReviewCommands({ fctx }) {
+    fx.useSignal('annotations');
+    fx.useSignal('annotations-ui');
+    const [copied, setCopied] = React.useState(0);
+    React.useEffect(function () {
+      if (!copied) return undefined;
+      const timer = window.setTimeout(function () { setCopied(0); }, 1450);
+      return function () { window.clearTimeout(timer); };
+    }, [copied]);
+    const stats = summarizeAnnotationCounts(fx.annotationsOf(fctx));
 
     var copyAiPrompt = function () {
       var text = buildCopyableAiPrompt(fctx);
       fx.copyText(text).then(function (ok) {
+        if (ok) setCopied(Date.now());
         fx.toastFor(fctx, ok ? PR.tf('fx.aiPromptCopied') : PR.tf('fx.copyFailed'), ok ? 'success' : 'error');
       });
     };
@@ -714,50 +825,26 @@
     return h(
       React.Fragment,
       null,
-      fx.ui.button(
-        {
-          size: 'sm',
-          title: PR.tf('fx.annotationPanelTitle'),
-          onClick: function () {
-            openPanel();
-          },
-        },
-        pendingReview > 0
-          ? h(
-              React.Fragment,
-              null,
-              h('span', { className: 'prfx-toolbar-pending-dot', 'aria-hidden': 'true' }),
-              PR.tf('fx.annotationBadge', { n: count }) + ' · ' + PR.tf('fx.aiPendingBadge', { n: pendingReview }),
-            )
-          : PR.tf('fx.annotationBadge', { n: count }),
-      ),
-      h(
-        'span',
-        { className: 'prfx-tipwrap' },
-        fx.ui.iconButton({
-          icon: 'copy',
-          title: PR.tf('fx.aiCopyPrompt'),
-          disabled: count === 0,
-          onClick: copyAiPrompt,
-        }),
-        h(
-          'span',
-          { className: 'prfx-tooltip', role: 'tooltip' },
-          h('strong', null, PR.tf('fx.aiCopyPrompt')),
-          h('span', null, PR.tf('fx.aiCopyPromptTip')),
-        ),
-      ),
-      count > 0
-        ? fx.ui.button(
-            {
-              size: 'sm',
-              className: stats.readyToFinalize ? 'prfx-btn-finalize-ready' : '',
-              title: PR.tf('fx.finalizeBtnTip'),
-              onClick: openFinalize,
-            },
-            stats.readyToFinalize ? PR.tf('fx.finalizeBtnReady') : PR.tf('fx.finalizeBtn'),
-          )
-        : null,
+      fx.ui.button({
+        size: 'sm',
+        variant: 'ghost',
+        icon: copied ? 'check' : 'copy',
+        className: copied ? 'pr-copy-confirmed' : undefined,
+        title: PR.tf('fx.aiCopyPrompt'),
+        hintDetail: PR.tf('fx.aiCopyPromptTip'),
+        disabled: stats.total === 0,
+        onClick: copyAiPrompt,
+      }, PR.tf('fx.aiPromptShort')),
+      fx.ui.button({
+        size: 'sm',
+        variant: 'ghost',
+        icon: 'clean',
+        className: stats.readyToFinalize ? 'prfx-btn-finalize-ready' : undefined,
+        title: PR.tf('fx.finalizeBtn'),
+        hintDetail: PR.tf('fx.finalizeBtnTip'),
+        disabled: stats.total === 0,
+        onClick: openFinalize,
+      }, PR.tf('fx.finalizeBtn')),
     );
   }
 
@@ -791,14 +878,14 @@
     var busyPair = React.useState('');
     var busyId = busyPair[0];
     var setBusyId = busyPair[1];
-    var list = fx.annotationsOf(fctx);
+    var all = fx.annotationsOf(fctx);
+    var list = all.filter(item => item.status === 'replied' || item.status === 'open');
     var groups = groupAnnotations(list);
     var open = ui.panelOpen;
 
     var jump = function (annotation) {
       if (!annotation) return;
-      if (fx.dom.jumpToBlock(annotation.blockId)) return;
-      fx.toastFor(fctx, PR.tf('fx.annotationJumpMissing'), 'error');
+      jumpToReview(fctx, annotation);
     };
 
     var edit = function (annotation) {
@@ -812,28 +899,18 @@
     var quickApprove = function (annotation) {
       if (!annotation || busyId) return;
       setBusyId(annotation.id);
-      approveAndApplyPatch(fctx, annotation.id)
+      approveAndApplyPatch(fctx, annotation.id, undefined, annotation.proposalVersion)
         .then(function () {
           setBusyId('');
           fx.toastFor(fctx, PR.tf('fx.aiAppliedToast'), 'success');
         })
         .catch(function (error) {
           setBusyId('');
+          if (['PATCH_NOT_FOUND', 'AMBIGUOUS_PATCH', 'REVIEW_CHANGED'].includes(error.code)) {
+            void refreshAnnotations(fctx, true).then(() => edit(findAnnotationById(fctx, annotation.id) || annotation));
+            return;
+          }
           fx.toastFor(fctx, PR.tf('fx.aiApplyFailed', { message: fx.errorText(error) }), 'error');
-        });
-    };
-
-    var quickRevert = function (annotation) {
-      if (!annotation || busyId) return;
-      setBusyId(annotation.id);
-      revertAppliedPatch(fctx, annotation.id)
-        .then(function () {
-          setBusyId('');
-          fx.toastFor(fctx, PR.tf('fx.aiRevertedToast'), 'info');
-        })
-        .catch(function (error) {
-          setBusyId('');
-          fx.toastFor(fctx, PR.tf('fx.aiRevertFailed', { message: fx.errorText(error) }), 'error');
         });
     };
 
@@ -866,7 +943,8 @@
           type: 'button',
           className: 'prfx-row prfx-btn',
           style: { border: 'none', background: 'transparent', padding: '2px 0', fontWeight: 600 },
-          title: open ? PR.tf('fx.diffCollapse') : PR.tf('fx.diffExpand'),
+          'data-pr-hint': open ? PR.tf('fx.diffCollapse') : PR.tf('fx.diffExpand'),
+          'aria-expanded': open,
           onClick: togglePanel,
         },
         fx.ui.icon(open ? 'chevronDown' : 'chevronRight', open ? '▾' : '▸'),
@@ -886,7 +964,7 @@
         fx.ui.iconButton({
           icon: 'export',
           title: PR.tf('fx.annotationExportTitle'),
-          disabled: list.length === 0,
+          disabled: all.length === 0,
           onClick: openExport,
         }),
       ),
@@ -898,7 +976,7 @@
         'div',
         { className: 'prfx-col', style: { gap: '6px', marginTop: '6px' } },
         list.length === 0
-          ? h('div', { className: 'prfx-anno-empty' }, PR.tf('fx.annotationEmpty'), h('div', { className: 'prfx-hint' }, PR.tf('fx.annotationEmptyHint')))
+          ? h('div', { className: 'prfx-anno-empty' }, PR.tf('fx.annotationNoActive'))
           : groups.map(function (group) {
               return h(
                 'div',
@@ -906,8 +984,8 @@
                 h('div', { className: 'prfx-anno-group-title' }, group.title),
                 group.items.map(function (annotation) {
                   var badge = statusBadgeSpec(annotation);
-                  var canApprove = annotation.status === 'replied' && hasApplicablePatch(annotation);
-                  var canRevert = annotation.status === 'applied' && annotation.approval && annotation.approval.appliedProposed;
+                  var located = annotation.anchorState !== 'unresolved';
+                  var canApprove = located && annotation.status === 'replied' && !annotation.patchIssue && hasApplicablePatch(annotation);
                   var isBusy = busyId === annotation.id;
                   return h(
                     'div',
@@ -917,12 +995,13 @@
                       { className: 'prfx-anno-meta' },
                       h('span', { className: fx.cls('prfx-ai-status', badge.cls) }, badge.label),
                       annotation.sentenceId ? h('span', { className: 'prfx-anno-sent-badge' }, PR.tf('fx.annotationSentenceBadge')) : null,
-                      annotation.line ? h('span', null, PR.tf('fx.annotationLine') + ' ' + annotation.line) : null,
+                      !located ? h('span', { className: 'prfx-anno-sent-badge' }, PR.tf('fx.annotationUnlocated'))
+                        : annotation.line ? h('span', null, PR.tf('fx.annotationLine') + ' ' + annotation.line) : null,
                     ),
-                    h('div', { className: 'prfx-anno-quote' }, quoteExcerpt(annotation.quote, 150) || PR.tf('fx.none')),
+                    h(AnnotationMathText, { className: 'prfx-anno-quote', text: annotation.quote || PR.tf('fx.none') }),
                     annotation.note ? h('div', { className: 'prfx-anno-note' }, annotation.note) : null,
                     annotation.aiResponse && annotation.aiResponse.reply
-                      ? h('div', { className: 'prfx-anno-panel-ai' }, 'AI: ' + quoteExcerpt(annotation.aiResponse.reply, 180))
+                      ? h(AnnotationMathText, { className: 'prfx-anno-panel-ai', text: 'AI: ' + annotation.aiResponse.reply })
                       : null,
                     h(
                       'div',
@@ -940,19 +1019,7 @@
                             isBusy ? PR.tf('fx.aiApproving') : PR.tf('fx.aiQuickApproveBtn'),
                           )
                         : null,
-                      canRevert
-                        ? fx.ui.button(
-                            {
-                              size: 'sm',
-                              disabled: isBusy,
-                              onClick: function () {
-                                quickRevert(annotation);
-                              },
-                            },
-                            isBusy ? PR.tf('fx.aiReverting') : PR.tf('fx.aiRevertBtn'),
-                          )
-                        : null,
-                      fx.ui.button({ size: 'sm', onClick: function () { jump(annotation); } }, PR.tf('fx.annotationJump')),
+                      located ? fx.ui.button({ size: 'sm', onClick: function () { jump(annotation); } }, PR.tf('fx.annotationJump')) : null,
                       fx.ui.button(
                         { size: 'sm', onClick: function () { edit(annotation); } },
                         annotation.aiResponse ? PR.tf('fx.aiReviewViewBtn') : PR.tf('fx.annotationEdit'),
@@ -1097,18 +1164,21 @@
 
       function anchorForSpan(span, clientX, clientY, force) {
         var annId = span.getAttribute('data-ai-ann-id');
+        var sentenceId = span.getAttribute('data-sid');
         var kind = span.getAttribute('data-ai-review') || 'replied';
         if (!annId) return;
         var pos = computeHoverTipPos(span, clientX, clientY);
         if (!pos) return;
         var cur = hoverRef.current;
-        if (!force && cur && cur.annId === annId) {
+        if (!force && cur && cur.annId === annId && cur.sentenceId === sentenceId) {
           var sameLine = Math.abs(pos.lineTop - cur.lineTop) <= 6;
           var nearPillX = typeof clientX === 'number' && clientX >= cur.left - 24 && clientX <= cur.left + 216;
           if (sameLine && nearPillX) return;
         }
         setHover({
           annId: annId,
+          sentenceId: sentenceId,
+          blockId: span.getAttribute('data-block'),
           kind: kind,
           left: pos.left,
           top: pos.top,
@@ -1189,10 +1259,10 @@
         if (!ann) return;
         clearHideTimer();
         setHover(null);
-        openEditor(ann.blockId, ann.quote, {
+        openEditor(span.getAttribute('data-block') || ann.blockId, ann.quote, {
           fctx: currentFctx,
           annotationId: ann.id,
-          sentenceId: ann.sentenceId || '',
+          sentenceId: span.getAttribute('data-sid') || ann.sentenceId || '',
         });
       }
 
@@ -1241,10 +1311,10 @@
     function openTargetEditor(event) {
       if (event) event.stopPropagation();
       setHover(null);
-      openEditor(ann.blockId, ann.quote, {
+      openEditor(hover.blockId || ann.blockId, ann.quote, {
         fctx: fctx,
         annotationId: ann.id,
-        sentenceId: ann.sentenceId || '',
+        sentenceId: hover.sentenceId || ann.sentenceId || '',
       });
     }
 
@@ -1353,6 +1423,9 @@
         var y = Math.min(Math.max(8, event.clientY), Math.max(8, vh - menuH - 8));
 
         var existingSentenceAnn = sid ? findSentenceAnnotation(currentFctx, blockId, sid) : null;
+        const selection = selectedText && fx.readContextSelection(currentFctx, reader);
+        const selectedContext = selection && (sid ? selection.sentenceKeys.includes(sid) : selection.blockId === blockId)
+          ? selection : null;
         setMenu({
           x: Math.round(x),
           y: Math.round(y),
@@ -1360,7 +1433,8 @@
           sid: sid,
           resolved: resolved,
           existingSentenceAnn: existingSentenceAnn,
-          selectedText: selectedText,
+          selectedText: selectedContext ? selectedContext.quote : '',
+          selection: selectedContext,
         });
       }
 
@@ -1430,7 +1504,7 @@
       setMenu(null);
       var text = m.selectedText || (m.resolved && m.resolved.readableText) || '';
       if (text && fx.has(currentFctx, 'setSelection')) {
-        fx.act(currentFctx, 'setSelection', {
+        fx.act(currentFctx, 'setSelection', m.selection || {
           blockId: m.blockId,
           sectionId: (m.resolved && m.resolved.sectionId) || '',
           sentenceKeys: m.sid ? [m.sid] : [],
@@ -1465,7 +1539,7 @@
           event.preventDefault();
         },
       },
-      previewText ? h('div', { className: 'prfx-ctxmenu-preview', title: previewText }, previewText) : null,
+      previewText ? h('div', { className: 'prfx-ctxmenu-preview', 'data-pr-hint': previewText }, previewText) : null,
       menu.sid
         ? h(
             'button',
@@ -1571,7 +1645,7 @@
             {
               type: 'button',
               className: 'prfx-anno-stashed-mark',
-              title: PR.tf('fx.annotationStashTabTip'),
+              'data-pr-hint': PR.tf('fx.annotationStashTabTip'),
               onClick: function (event) {
                 event.stopPropagation();
                 reopenStashed(fctx);
@@ -1628,7 +1702,7 @@
         {
           type: 'button',
           className: 'prfx-anno-stash-main',
-          title: PR.tf('fx.annotationStashTabTip'),
+          'data-pr-hint': PR.tf('fx.annotationStashTabTip'),
           onClick: function () {
             reopenStashed(fctx);
           },
@@ -1640,7 +1714,7 @@
           fx.ui.icon('annotate', '✎'),
           h('span', null, PR.tf('fx.annotationStashTabLabel')),
         ),
-        h('span', { className: 'prfx-anno-stash-loc', title: loc }, loc),
+        h('span', { className: 'prfx-anno-stash-loc', 'data-pr-hint': loc }, loc),
       ),
       h(
         'div',
@@ -1650,7 +1724,7 @@
           {
             type: 'button',
             className: 'prfx-anno-stash-subbtn',
-            title: PR.tf('fx.annotationStashJumpTip'),
+            'data-pr-hint': PR.tf('fx.annotationStashJumpTip'),
             onClick: function () {
               if (!fx.dom.jumpToBlock(stashed.blockId)) {
                 fx.toastFor(fctx, PR.tf('fx.annotationJumpMissing'), 'error');
@@ -1946,8 +2020,9 @@
       todo.push(ex);
     }
     if (!todo.length) return;
-    var batch = todo.slice(0, 48);
-    PR.api
+    for (let start = 0; start < todo.length; start += 48) {
+      const batch = todo.slice(start, start + 48);
+      PR.api
       .call(
         'renderMath',
         {
@@ -1974,6 +2049,7 @@
       .catch(function () {
         for (var j = 0; j < batch.length; j++) delete annoMathRequested[batch[j].key];
       });
+    }
   }
 
   var ZH_CITE_GROUP_RE =
@@ -2119,7 +2195,7 @@
     return out;
   }
 
-  function renderFormattedLatexNodes(rawLatex, maps, keyPrefix) {
+  function renderFormattedLatexNodes(rawLatex, maps, keyPrefix, compactMath = false) {
     var tokens = tokenizeLatexForDisplay(rawLatex, maps);
     var prefix = keyPrefix || 'fl';
     var hasKatex = typeof window !== 'undefined' && window.katex && typeof window.katex.renderToString === 'function';
@@ -2131,7 +2207,7 @@
         out.push(
           h(
             'span',
-            { key: key, className: 'pr-cite', title: tok.keys && tok.keys.length ? '[' + tok.keys.join(', ') + ']' : undefined },
+            { key: key, className: 'pr-cite', 'data-pr-hint': tok.keys && tok.keys.length ? '[' + tok.keys.join(', ') + ']' : undefined },
             tok.text,
           ),
         );
@@ -2139,7 +2215,7 @@
         out.push(
           h(
             'span',
-            { key: key, className: 'pr-ref', title: tok.label ? '\\ref{' + tok.label + '}' : undefined },
+            { key: key, className: 'pr-ref', 'data-pr-hint': tok.label ? '\\ref{' + tok.label + '}' : undefined },
             tok.text,
           ),
         );
@@ -2182,7 +2258,10 @@
         }
         out.push(tok.text);
       } else {
-        out.push(tok.text);
+        let text = tok.text;
+        if (compactMath && tokens[i - 1]?.display) text = text.replace(/^[ \t]*\r?\n/, '');
+        if (compactMath && tokens[i + 1]?.display) text = text.replace(/\r?\n[ \t]*$/, '');
+        out.push(text);
       }
     }
     return out;
@@ -2293,7 +2372,7 @@
     return out.length ? out : [src];
   }
 
-  function buildAlignedBilingualNodes(rawEn, rawZh, docMaps, keyPrefix) {
+  function buildAlignedBilingualNodes(rawEn, rawZh, docMaps, keyPrefix, selectedKeys) {
     var enSents = splitEnLatexSentences(rawEn);
     var zhSents = splitZhSentences(rawZh);
     var prefix = keyPrefix || 'mod';
@@ -2310,7 +2389,7 @@
       var sid = sidFor(i, enLen);
       return h(
         'span',
-        { key: prefix + '-en-' + i, className: 'pr-sent', 'data-sid': sid },
+        quoteSentenceProps(prefix + '-en-' + i, sid, selectedKeys),
         renderFormattedLatexNodes(seg, docMaps, prefix + '-e' + i),
       );
     });
@@ -2318,11 +2397,20 @@
       var sid = sidFor(j, zhLen);
       return h(
         'span',
-        { key: prefix + '-zh-' + j, className: 'pr-sent', 'data-sid': sid },
+        quoteSentenceProps(prefix + '-zh-' + j, sid, selectedKeys),
         renderFormattedLatexNodes(seg, docMaps, prefix + '-z' + j),
       );
     });
     return { enNodes: enNodes, zhNodes: zhNodes };
+  }
+
+  function quoteSentenceProps(key, sid, selectedKeys) {
+    return {
+      key: key,
+      className: fx.cls('pr-sent', selectedKeys?.has(key) && 'pr-selected'),
+      'data-sid': sid,
+      'data-pr-quote-key': key,
+    };
   }
 
   function renderDualPanes(enContent, zhContent) {
@@ -2403,7 +2491,7 @@
             if (sentenceId) targetPlainForTranslate = runsReadableText(slice);
             enSids.push(sid);
             groupEn.push(
-              h('span', { key: 'en-' + g + '-' + s, className: 'pr-sent', 'data-sid': sid }, PR.renderInline(slice, fctx)),
+              h('span', quoteSentenceProps('en-' + sid, sid, props.selectedKeys), PR.renderInline(slice, fctx)),
             );
             var unit = lookupZhUnit(zhMap, ownerId, group, sent);
             var zhText = zhTextOf(unit);
@@ -2412,7 +2500,7 @@
               var blockLike = runs !== owner.runs ? Object.assign({}, owner, { runs: runs }) : owner;
               var zhRuns = typeof PR.buildZhRuns === 'function' ? PR.buildZhRuns(blockLike, sent, zhText) : [{ k: 'text', v: zhText }];
               groupZh.push(
-                h('span', { key: 'zh-' + g + '-' + s, className: 'pr-sent', 'data-sid': sid }, PR.renderInline(zhRuns, fctx)),
+                h('span', quoteSentenceProps('zh-' + sid, sid, props.selectedKeys), PR.renderInline(zhRuns, fctx)),
               );
             }
           }
@@ -2450,7 +2538,7 @@
         var sid = enSids.length
           ? enSids[Math.min(enSids.length - 1, Math.floor((idx * enSids.length) / Math.max(1, localSents.length)))]
           : 'orig:' + idx;
-        return h('span', { key: 'lzh-' + idx, className: 'pr-sent', 'data-sid': sid }, renderFormattedLatexNodes(seg, docMaps, 'lzh-' + idx));
+        return h('span', quoteSentenceProps('lzh-' + idx, sid, props.selectedKeys), renderFormattedLatexNodes(seg, docMaps, 'lzh-' + idx));
       });
     }
 
@@ -2486,7 +2574,8 @@
     var fctx = props.fctx;
     fx.useSignal('anno-math');
 
-    var hasAiPatch = hasApplicablePatch(liveAnnotation);
+    const staleProposal = !!liveAnnotation?.patchIssue;
+    var hasAiPatch = !staleProposal && hasApplicablePatch(liveAnnotation);
     var ai = liveAnnotation && liveAnnotation.aiResponse;
     var isApplied = !!(liveAnnotation && liveAnnotation.status === 'applied');
     var aiProvidedZh = (ai && ai.proposedZh) || '';
@@ -2790,7 +2879,10 @@
         });
     };
 
-    var alignedMod = hasPatch ? buildAlignedBilingualNodes(activeProposed, syncedProposedZh, docMaps, 'mod') : null;
+    const selectionScope = 'annotation:' + draft.seq + ':' + effectiveMode;
+    const selection = fx.state(fctx)?.selection;
+    const selectedKeys = selection?.scope === selectionScope ? new Set(selection.sentenceKeys) : null;
+    var alignedMod = hasPatch ? buildAlignedBilingualNodes(activeProposed, syncedProposedZh, docMaps, 'mod', selectedKeys) : null;
 
     var proposedZhNode = syncedProposedZh
       ? h('div', { className: 'prfx-anno-zh' }, alignedMod && alignedMod.zhNodes.length ? alignedMod.zhNodes : renderFormattedLatexNodes(syncedProposedZh, docMaps, 'mzh'))
@@ -2848,6 +2940,7 @@
         blockId: blockId,
         sentenceId: sentenceId,
         fallbackQuote: fallbackQuote,
+        selectedKeys: selectedKeys,
         fctx: fctx,
       });
     }
@@ -2895,7 +2988,7 @@
                 ),
               )
             : null,
-          !isApplied
+          !isApplied && !staleProposal
             ? h(
                 'button',
                 {
@@ -2920,6 +3013,7 @@
           ref: boxRef,
           className: 'prfx-anno-bilingual',
           'data-pr-selectable': 'true',
+          'data-pr-selection-scope': selectionScope,
           'data-block-id': blockId || undefined,
         },
         innerContent,
@@ -3016,6 +3110,14 @@
   /* Box 3: AI Review Reply & Approval Card (placed BELOW user's note)   */
   /* ------------------------------------------------------------------ */
 
+  function AnnotationMathText(props) {
+    fx.useSignal('anno-math');
+    React.useEffect(function () {
+      ensureAnnoMathRendered([props.text]);
+    }, [props.text]);
+    return h('div', { className: props.className }, renderFormattedLatexNodes(props.text, null, 'review', true));
+  }
+
   function AiReplyBox(props) {
     var annotation = props.annotation;
     var editedProposed = props.editedProposed;
@@ -3048,7 +3150,7 @@
     if (!ai && prevHistory) {
       return h(
         'div',
-        { className: 'prfx-ai-card prfx-ai-card-declined', 'data-prfx-ignore-selection': '1' },
+        { className: 'prfx-ai-card prfx-ai-card-followup', 'data-prfx-ignore-selection': '1' },
         h(
           'div',
           { className: 'prfx-ai-card-head' },
@@ -3063,7 +3165,7 @@
             ),
           ),
         ),
-        prevHistory.reply ? h('div', { className: 'prfx-ai-reply' }, prevHistory.reply) : null,
+        prevHistory.reply ? h(AnnotationMathText, { className: 'prfx-ai-reply', text: prevHistory.reply }) : null,
       );
     }
 
@@ -3071,7 +3173,9 @@
     var hasPatch = hasApplicablePatch(annotation);
     var isDeclined = ai.decision === 'declined' || !hasPatch;
     var decisionLabel = isApplied
-      ? PR.tf('fx.aiStatusApplied')
+      ? PR.tf(annotation.coveredBy ? 'fx.aiCoveredByMerge' : 'fx.aiStatusApplied')
+      : annotation.status === 'rejected' ? PR.tf('fx.aiStatusRejected')
+      : annotation.patchIssue ? PR.tf('fx.aiSourceConflict')
       : ai.decision === 'modified'
         ? PR.tf('fx.aiDecisionModified')
         : ai.decision === 'clarify'
@@ -3083,7 +3187,7 @@
       setBusyAction('apply');
       setErrMsg('');
       var custom = editedProposed && editedProposed !== ai.proposedLatex ? editedProposed : undefined;
-      approveAndApplyPatch(fctx, annotation.id, custom)
+      approveAndApplyPatch(fctx, annotation.id, custom, annotation.proposalVersion)
         .then(function () {
           setBusyAction('');
           fx.toastFor(fctx, PR.tf('fx.aiAppliedToast'), 'success');
@@ -3091,6 +3195,7 @@
         })
         .catch(function (error) {
           setBusyAction('');
+          if (['PATCH_NOT_FOUND', 'AMBIGUOUS_PATCH', 'REVIEW_CHANGED'].includes(error.code)) void refreshAnnotations(fctx, true);
           setErrMsg(PR.tf('fx.aiApplyFailed', { message: fx.errorText(error) }));
         });
     };
@@ -3099,11 +3204,12 @@
       if (busyAction) return;
       setBusyAction('revert');
       setErrMsg('');
-      revertAppliedPatch(fctx, annotation.id)
-        .then(function () {
+      revertAppliedPatch(fctx, annotation.id, props.revisionNote)
+        .then(function (result) {
           setBusyAction('');
-          fx.toastFor(fctx, PR.tf('fx.aiRevertedToast'), 'info');
-          if (typeof onDone === 'function') onDone('reverted');
+          const revised = result?.revisionRequested;
+          fx.toastFor(fctx, PR.tf(revised ? 'fx.aiRevertedWithRevision' : 'fx.aiRevertedToast'), 'info');
+          if (typeof onDone === 'function') onDone(revised ? 'revisionRequested' : 'reverted');
         })
         .catch(function (error) {
           setBusyAction('');
@@ -3115,12 +3221,30 @@
       if (busyAction) return;
       setBusyAction('ack');
       setErrMsg('');
-      acknowledgeDecline(fctx, annotation.id)
+      const keepCurrent = annotation.patchIssue && !props.anchorMissing;
+      acknowledgeDecline(fctx, annotation.id, props.anchorMissing, keepCurrent ? annotation.proposalVersion : undefined)
         .then(function () {
           setBusyAction('');
+          if (keepCurrent) fx.toastFor(fctx, PR.tf('fx.aiSourceKeptToast'), 'info');
           if (typeof onDone === 'function') onDone('acked');
         })
         .catch(function (error) {
+          setBusyAction('');
+          setErrMsg(fx.errorText(error));
+        });
+    };
+
+    var handleRetry = function () {
+      if (busyAction || !props.onRetry) return;
+      setBusyAction('retry');
+      setErrMsg('');
+      props.onRetry()
+        .then(() => {
+          setBusyAction('');
+          fx.toastFor(fctx, PR.tf('fx.aiSourceRetryQueued'), 'info');
+          onDone?.('revisionRequested');
+        })
+        .catch((error) => {
           setBusyAction('');
           setErrMsg(fx.errorText(error));
         });
@@ -3147,7 +3271,8 @@
             {
               className: fx.cls(
                 'prfx-ai-status',
-                isApplied ? 'prfx-ai-status-applied' : isDeclined ? 'prfx-ai-status-declined' : 'prfx-ai-status-replied',
+                isApplied ? 'prfx-ai-status-applied' : annotation.patchIssue ? 'prfx-ai-status-followup' :
+                  isDeclined ? 'prfx-ai-status-declined' : 'prfx-ai-status-replied',
               ),
             },
             decisionLabel,
@@ -3155,7 +3280,7 @@
         ),
         annotation.file ? h('span', { className: 'prfx-code' }, annotation.file) : null,
       ),
-      ai.reply ? h('div', { className: 'prfx-ai-reply' }, ai.reply) : null,
+      ai.reply ? h(AnnotationMathText, { className: 'prfx-ai-reply', text: ai.reply }) : null,
       isApplied && annotation.approval && annotation.approval.originalBackupPath
         ? h(
             'div',
@@ -3163,11 +3288,13 @@
             PR.tf('fx.aiBackupNotice', { path: annotation.approval.originalBackupPath }),
           )
         : null,
+      annotation.patchIssue ? h('div', { className: 'prfx-hint', role: 'status' },
+        PR.tf(props.anchorMissing ? 'fx.aiSourceUnlocated' : 'fx.aiSourceConflictHint')) : null,
       errMsg ? h('div', { className: 'prfx-err' }, errMsg) : null,
       h(
         'div',
         { className: 'prfx-ai-card-actions' },
-        !isApplied && hasPatch
+        annotation.status === 'replied' && hasPatch && !props.anchorMissing && !annotation.patchIssue
           ? fx.ui.button(
               {
                 size: 'sm',
@@ -3178,7 +3305,14 @@
               busyAction === 'apply' ? PR.tf('fx.aiApproving') : PR.tf('fx.aiApproveBtn'),
             )
           : null,
-        !isApplied && !hasPatch && annotation.status === 'replied'
+        annotation.status === 'replied' && annotation.patchIssue && !props.anchorMissing && props.onRetry
+          ? fx.ui.button({ size: 'sm', variant: 'primary', disabled: !!busyAction, onClick: handleRetry },
+              PR.tf(busyAction === 'retry' ? 'fx.annotationSaving' : 'fx.aiSourceRetry'))
+          : null,
+        annotation.status === 'replied' && annotation.patchIssue && !props.anchorMissing && props.canKeepCurrent
+          ? fx.ui.button({ size: 'sm', disabled: !!busyAction, onClick: handleAckDecline }, PR.tf('fx.aiSourceKeep'))
+          : null,
+        annotation.status === 'replied' && (!hasPatch || props.anchorMissing)
           ? fx.ui.button(
               {
                 size: 'sm',
@@ -3186,17 +3320,17 @@
                 disabled: !!busyAction,
                 onClick: handleAckDecline,
               },
-              PR.tf('fx.aiAcceptDeclineBtn'),
+              PR.tf(props.anchorMissing ? 'fx.aiCloseUnlocatedReview' : 'fx.aiAcceptDeclineBtn'),
             )
           : null,
-        isApplied
+        isApplied && annotation.approval?.appliedProposed
           ? fx.ui.button(
               {
                 size: 'sm',
                 disabled: !!busyAction,
                 onClick: handleRevert,
               },
-              busyAction === 'revert' ? PR.tf('fx.aiReverting') : PR.tf('fx.aiRevertBtn'),
+              PR.tf(busyAction === 'revert' ? 'fx.aiReverting' : props.hasRevisionNote ? 'fx.aiRevertRequestRevision' : 'fx.aiRevertBtn'),
             )
           : null,
       ),
@@ -3257,8 +3391,9 @@
       var dirty = isDraftDirty(req, curForm);
       var quote = curForm ? String(curForm.quote || '').trim() : '';
       var note = curForm ? String(curForm.note || '').trim() : '';
+      var currentAnnotation = req.annotationId && findAnnotationById(activeFctx, req.annotationId);
 
-      if (dirty && quote && note) {
+      if (dirty && quote && (note || canSaveEmptyNote(currentAnnotation))) {
         setStatus({ saving: true, error: '' });
         persistAnnotationDraft(activeFctx, req, { quote: quote, note: note })
           .then(function () {
@@ -3296,16 +3431,44 @@
 
     var currentFctx = fctx || request.fctx;
     var doc = currentFctx ? fx.doc(currentFctx) : null;
-    var entry = doc && request.blockId ? fx.model.findEntry(doc, request.blockId) : null;
+    const liveTarget = resolveDraftTarget(currentFctx, request);
+    const anchorMissing = !liveTarget;
+    const passageDraft = liveTarget && liveTarget !== request ? {
+      ...request, blockId: liveTarget.blockId, sentenceId: liveTarget.sentenceId,
+      file: liveTarget.file, line: liveTarget.line, sectionPath: liveTarget.sectionPath,
+    } : request;
+    var entry = liveTarget && doc && passageDraft.blockId ? fx.model.findEntry(doc, passageDraft.blockId) : null;
     var chatOpen = !!prefs.chatOpen;
     var dirty = isDraftDirty(request, form);
     var isSentenceMode = !!request.sentenceId;
 
     var liveAnnotation = request.annotationId
       ? findAnnotationById(currentFctx, request.annotationId)
-      : request.sentenceId
-        ? findSentenceAnnotation(currentFctx, request.blockId, request.sentenceId)
+      : liveTarget && passageDraft.sentenceId
+        ? findSentenceAnnotation(currentFctx, passageDraft.blockId, passageDraft.sentenceId)
         : null;
+    const restoringProposal = !form.note.trim() && canRestorePreviousProposal(liveAnnotation);
+    const revisionNote = liveAnnotation?.status === 'applied' && form.note !== request.initNote ? form.note : undefined;
+    const hasRevisionNote = !!(liveAnnotation?.status === 'applied' && form.note.trim() &&
+      form.note.trim() !== String(liveAnnotation.note || '').trim());
+
+    async function requestCurrentSourceReview() {
+      const result = await fx.actions(currentFctx).reload();
+      const latest = PR.getFctx();
+      if (!result?.ok || docKeyOf(latest) !== docKeyOf(currentFctx)) {
+        throw new Error(PR.tf('fx.aiSourceUnlocated'));
+      }
+      const target = result.annotations.find((item) => item.id === liveAnnotation.id);
+      if (!target || target.anchorState === 'unresolved') throw new Error(PR.tf('fx.aiSourceUnlocated'));
+      const sentence = target.sentenceId && resolveSentenceBySid(result.doc, target.blockId, target.sentenceId);
+      const block = !target.sentenceId && fx.model.findEntry(result.doc, target.blockId)?.block;
+      const quote = sentence?.readableText || annotationBlockQuote(block);
+      if (!quote) throw new Error(PR.tf('fx.aiSourceUnlocated'));
+      return persistAnnotationDraft(latest, { ...target, docKey: docKeyOf(latest), docHash: result.doc.hash, annotationId: target.id }, {
+        quote, note: form.note.trim() || liveAnnotation.note, suggestion: liveAnnotation.suggestion,
+        retryProposal: liveAnnotation.proposalVersion,
+      });
+    }
 
     var setField = function (key, value) {
       setForm(function (previous) {
@@ -3319,6 +3482,7 @@
     var buildDraftSnapshot = function () {
       return {
         docKey: request.docKey || docKeyOf(currentFctx),
+        docHash: request.docHash,
         blockId: request.blockId,
         sentenceId: request.sentenceId || '',
         file: request.file || fx.relPath(currentFctx) || '',
@@ -3329,6 +3493,7 @@
         annotationId: request.annotationId || null,
         sectionPath: Array.isArray(request.sectionPath) ? request.sectionPath.slice() : [],
         line: Number(request.line) || 0,
+        sourceAnchor: request.sourceAnchor,
         stashedAt: Date.now(),
       };
     };
@@ -3392,11 +3557,22 @@
             : entry && entry.block
               ? fx.model.blockPlainText(entry.block).replace(/\s+/g, ' ').trim()
               : String(form.quote || '').trim());
-        if ((!sel || sel.blockId !== request.blockId) && seedText && fx.has(currentFctx, 'setSelection')) {
+        const scope = 'annotation:' + request.seq + ':';
+        const selection = fx.readContextSelection(currentFctx);
+        const selectedQuote = [selection, sel].find((item) => item?.scope?.startsWith(scope));
+        if (selectedQuote) {
+          fx.act(currentFctx, 'setSelection', {
+            ...selectedQuote,
+            sectionId: entry?.section?.id || '',
+            sectionPath: request.sectionPath || [],
+            line: Number(request.line) || 0,
+          });
+        } else if (seedText && fx.has(currentFctx, 'setSelection')) {
           fx.act(currentFctx, 'setSelection', {
             blockId: request.blockId,
             sectionId: (entry && entry.section && entry.section.id) || '',
-            sentenceKeys: isSentenceMode ? [request.sentenceId] : [],
+            scope: scope,
+            sentenceKeys: [],
             text: seedText.slice(0, 3000),
             quote: seedText.slice(0, 300),
             sectionPath: Array.isArray(request.sectionPath) ? request.sectionPath.slice() : [],
@@ -3416,13 +3592,21 @@
         setStatus({ saving: false, error: PR.tf('fx.annotationNoQuote') });
         return;
       }
-      if (!note) {
+      if (!note && !canSaveEmptyNote(liveAnnotation)) {
         setStatus({ saving: false, error: PR.tf('fx.annotationNoteRequired') });
         return;
       }
       setStatus({ saving: true, error: '' });
       persistAnnotationDraft(currentFctx, request, { quote: quote, note: note })
-        .then(function () {
+        .then(function (result) {
+          if (result?.revisionCancelled) {
+            ui.editor = { ...request, quote, initQuote: quote, note, initNote: note };
+            setForm({ quote, note });
+            setEditedProposed('');
+            setStatus({ saving: false, error: '' });
+            fx.toastFor(currentFctx, PR.tf('fx.aiRevisionCancelled'), 'success');
+            return;
+          }
           fx.toastFor(currentFctx, PR.tf('fx.annotationSavedToast'), 'success');
           closeEditor();
         })
@@ -3527,6 +3711,7 @@
               {
                 size: 'sm',
                 variant: chatOpen ? 'primary' : 'default',
+                disabled: anchorMissing,
                 title: PR.tf('fx.annotationOpenChatTip'),
                 onClick: openAiChatWithTarget,
               },
@@ -3536,7 +3721,7 @@
               {
                 size: 'sm',
                 title: PR.tf('fx.annotationStashTip'),
-                disabled: status.saving,
+                disabled: status.saving || anchorMissing,
                 onClick: requestStash,
               },
               PR.tf('fx.annotationStash'),
@@ -3546,7 +3731,7 @@
               {
                 type: 'button',
                 className: 'prfx-iconbtn',
-                title: PR.tf('fx.annotationCloseAutoSaveTip'),
+                'data-pr-hint': PR.tf('fx.annotationCloseAutoSaveTip'),
                 'aria-label': PR.tf('fx.annotationClose'),
                 disabled: status.saving,
                 onClick: closeWithAutoSave,
@@ -3560,12 +3745,16 @@
           'div',
           { className: 'prfx-anno-dialog-body' },
           conflictBanner,
-          h(PassageBox, {
+          anchorMissing ? h('div', { className: 'prfx-field' },
+            h('div', { className: 'prfx-label' }, PR.tf(liveAnnotation?.coveredBy ? 'fx.aiCoveredByMerge' : 'fx.annotationUnlocated')),
+            h('p', { className: 'prfx-hint' }, PR.tf(liveAnnotation?.coveredBy ? 'fx.aiCoveredByMergeHint' : 'fx.annotationUnlocatedHelp')),
+            h(AnnotationMathText, { className: 'prfx-anno-quote', text: form.quote }),
+          ) : h(PassageBox, {
             block: entry && entry.block,
-            blockId: request.blockId,
-            sentenceId: request.sentenceId || '',
+            blockId: passageDraft.blockId,
+            sentenceId: passageDraft.sentenceId || '',
             fallbackQuote: form.quote,
-            draft: request,
+            draft: passageDraft,
             noteText: form.note,
             liveAnnotation: liveAnnotation,
             editedProposed: editedProposed,
@@ -3580,41 +3769,34 @@
               'div',
               { className: 'prfx-anno-note-head' },
               h('label', { className: 'prfx-label', style: { marginBottom: 0 } }, PR.tf('fx.annotationNote')),
-              h(
-                'span',
-                { className: 'prfx-tipwrap' },
-                fx.ui.iconButton({
-                  icon: 'trash',
-                  title: PR.tf('fx.annotationClearNote'),
-                  'aria-label': PR.tf('fx.annotationClearNote'),
-                  className: 'prfx-anno-clear-note-btn',
-                  disabled: !form.note,
-                  onClick: function () {
-                    setField('note', '');
-                    if (noteTextareaRef.current && typeof noteTextareaRef.current.focus === 'function') {
-                      noteTextareaRef.current.focus();
-                    }
-                  },
-                }),
-                h(
-                  'span',
-                  { className: 'prfx-tooltip prfx-tooltip-right', role: 'tooltip' },
-                  h('strong', null, PR.tf('fx.annotationClearNote')),
-                  h('span', null, PR.tf('fx.annotationClearNoteTip')),
-                ),
-              ),
+              fx.ui.iconButton({
+                icon: 'trash',
+                title: PR.tf('fx.annotationClearNote'),
+                hintDetail: PR.tf('fx.annotationClearNoteTip'),
+                className: 'prfx-anno-clear-note-btn',
+                disabled: anchorMissing || !form.note,
+                onClick: function () {
+                  setField('note', '');
+                  if (noteTextareaRef.current && typeof noteTextareaRef.current.focus === 'function') {
+                    noteTextareaRef.current.focus();
+                  }
+                },
+              }),
             ),
             h('textarea', {
               ref: noteTextareaRef,
               className: 'prfx-textarea prfx-anno-textarea-lg',
               value: form.note,
+              readOnly: anchorMissing,
               placeholder: PR.tf('fx.annotationNotePh'),
               onChange: function (event) {
                 setField('note', event.target.value);
               },
             }),
-            liveAnnotation && liveAnnotation.status === 'replied'
-              ? h('div', { className: 'prfx-hint' }, PR.tf('fx.aiFollowUpHint'))
+            !anchorMissing && liveAnnotation?.status === 'applied'
+              ? h('div', { className: 'prfx-hint' }, PR.tf('fx.aiRevertFeedbackHint'))
+              : !anchorMissing && (restoringProposal || liveAnnotation?.status === 'replied')
+              ? h('div', { className: 'prfx-hint' }, PR.tf(restoringProposal ? 'fx.aiRestorePreviousHint' : 'fx.aiFollowUpHint'))
               : null,
             status.error ? h('div', { className: 'prfx-err' }, status.error) : null,
           ),
@@ -3622,8 +3804,14 @@
             annotation: liveAnnotation,
             editedProposed: editedProposed,
             fctx: currentFctx,
+            anchorMissing: anchorMissing,
+            revisionNote: revisionNote,
+            hasRevisionNote: hasRevisionNote,
+            onRetry: liveAnnotation?.proposalVersion && (form.note.trim() || liveAnnotation.note || liveAnnotation.suggestion) ?
+              requestCurrentSourceReview : null,
+            canKeepCurrent: !dirty && !!liveAnnotation?.proposalVersion,
             onDone: function (outcome) {
-              if (outcome === 'applied' || outcome === 'acked') closeEditor();
+              if (outcome === 'applied' || outcome === 'acked' || outcome === 'revisionRequested') closeEditor();
             },
           }),
         ),
@@ -3638,7 +3826,10 @@
               ? fx.ui.button({ danger: true, disabled: status.saving, onClick: removeExisting }, PR.tf('fx.annotationDelete'))
               : null,
             fx.ui.button({ disabled: status.saving, onClick: closeEditor }, PR.tf('fx.annotationCancel')),
-            fx.ui.button({ variant: 'primary', disabled: status.saving, onClick: save }, status.saving ? PR.tf('fx.annotationSaving') : PR.tf('fx.annotationSave')),
+            anchorMissing ? null : fx.ui.button(
+              { variant: 'primary', disabled: status.saving, onClick: save },
+              PR.tf(status.saving ? 'fx.annotationSaving' : restoringProposal ? 'fx.aiRestorePrevious' : 'fx.annotationSave'),
+            ),
           ),
         ),
       ),
@@ -3836,7 +4027,8 @@
               variant: 'primary',
               onClick: function () {
                 closeFinalize();
-                openPanel();
+                if (stats.replied) jumpToLatestReview(PR.getFctx());
+                else openPanel();
               },
             },
             PR.tf('fx.finalizeGoReview'),
@@ -4014,7 +4206,7 @@
 
               var recentlySelfWritten = Date.now() - ui.selfWriteAt < 3500;
 
-              if (annChanged) {
+              if (annChanged || texChanged) {
                 var prevList = fx.annotationsOf(currentFctx);
                 var prevReplied = {};
                 for (var i = 0; i < prevList.length; i++) {
@@ -4083,6 +4275,9 @@
     toolbar: function (fctx) {
       if (fctx) fx._latest = fctx;
       return fx.guard('annotations.toolbar', h(AnnotationsToolbar, { fctx: fctx, key: 'prfx-anno-toolbar' }));
+    },
+    workflowTools: function (fctx) {
+      return fx.guard('annotations.reviewCommands', h(ReviewCommands, { fctx }));
     },
     sidebarPanel: function (fctx) {
       if (fctx) fx._latest = fctx;

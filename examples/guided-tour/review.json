@@ -1,0 +1,33 @@
+{
+  "v": 1,
+  "docs": {
+    "main.tex": [{
+      "id": "demo-review",
+      "blockId": "p6",
+      "sentenceId": "p6:0",
+      "file": "sections/feedback.tex",
+      "sectionPath": ["Feedback design"],
+      "line": 9,
+      "quote": "The response settles quickly.",
+      "note": "请用一个具体的时间常数说明响应有多快。",
+      "status": "replied",
+      "aiResponse": {
+        "decision": "modified",
+        "reply": "用后续表格中的时间常数替换笼统的 quickly，并补充对应增益。",
+        "originalLatex": "The response settles quickly.",
+        "proposedLatex": "With a gain of 4, the closed-loop time constant is 0.20 seconds.",
+        "proposedZh": "增益为 4 时，闭环时间常数为 0.20 秒。"
+      }
+    }, {
+      "id": "demo-writing",
+      "blockId": "p9",
+      "sentenceId": "p9:1",
+      "file": "main.tex",
+      "sectionPath": ["Discussion"],
+      "line": 31,
+      "quote": "A hardware experiment would need to account for both effects.",
+      "note": "把「两种影响」写具体，明确实验要分别测量什么。",
+      "status": "open"
+    }]
+  }
+}

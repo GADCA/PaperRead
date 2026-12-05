@@ -1,0 +1,15 @@
+{
+  "We use a first-order motor model to show how proportional feedback changes the speed response.": "我们采用一阶电机模型，说明比例反馈如何改变转速响应。",
+  "Feedback corrects the motor speed using the measured tracking error.": "反馈利用测得的跟踪误差校正电机转速。",
+  "A proportional controller provides a simple starting point.": "比例控制器提供了一种简单的设计起点。",
+  "For a normalized first-order motor, ⟦M0⟧, where ⟦M1⟧ is the motor speed and ⟦M2⟧ is the command.": "对归一化的一阶电机，有 ⟦M0⟧，其中 ⟦M1⟧ 是电机转速，⟦M2⟧ 是输入指令。",
+  "We use the feedback rule": "我们采用如下反馈律",
+  "where ⟦M0⟧ is the speed reference. The rule in Eq. ⟦R0⟧ is a standard proportional feedback design ⟦C0⟧.": "其中 ⟦M0⟧ 为转速参考值。式 ⟦R0⟧ 给出了一种标准的比例反馈设计 ⟦C0⟧。",
+  "The response settles quickly.": "响应很快趋于稳态。",
+  "With a gain of 4, the closed-loop time constant is 0.20 seconds.": "增益为 4 时，闭环时间常数为 0.20 秒。",
+  "For the unit step in Table ⟦R0⟧, increasing the gain reduces the steady-state error.": "对于表 ⟦R0⟧ 中的单位阶跃响应，增大增益可减小稳态误差。",
+  "The gain also changes the time constant of the closed-loop response.": "增益也会改变闭环响应的时间常数。",
+  "Response of the example motor model.": "样板电机模型的响应。",
+  "This example omits actuator saturation and measurement noise.": "这个示例忽略了执行器饱和和测量噪声。",
+  "A hardware experiment would need to account for both effects.": "硬件实验需要考虑这两种影响。"
+}

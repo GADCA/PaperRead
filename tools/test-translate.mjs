@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Offline test suite for the PaperRead host translation layer.
+ * Offline test suite for the PaperThink host translation layer.
  *
  * Covers:
  *  - settings defaults / atomic save / corrupt-file tolerance / validation
@@ -30,6 +30,8 @@ const DSH_HOME = path.join(TMP_ROOT, 'dsh-home');
 await fs.mkdir(DSH_HOME, { recursive: true });
 process.env.DSH_HOME = DSH_HOME;
 delete process.env.DEEPSEEK_API_KEY;
+delete process.env.DMXAPI_API_KEY;
+delete process.env.DMXAPI_BASE_URL;
 
 const settingsMod = await import(pathToFileURL(path.join(PLUGIN_ROOT, 'lib/host/settings.js')).href);
 const tr = await import(pathToFileURL(path.join(PLUGIN_ROOT, 'lib/host/translate.js')).href);
@@ -511,7 +513,7 @@ await test('start returns immediately, batches by paragraph, poll finishes, cach
   const keys = Object.keys(cacheRaw.entries);
   assert.equal(keys.length, 3);
   for (const key of keys) assert.match(key, /^[0-9a-f]{64}$/);
-  const expectedKey = tr.cacheKeyFor('deepseek-flash', units[2].text);
+  const expectedKey = tr.reusableCacheKey(units[2].text);
   assert.equal(cacheRaw.entries[expectedKey].zh, '译文0：The observer estimates the disturbance.');
 
   // Second run is fully served from the project cache: zero API requests.
@@ -662,6 +664,38 @@ await test('all-cached job finishes without any API key or HTTP call', async () 
   const poll = await tr.translatePoll({ jobId: second.jobId, since: 0 });
   assert.equal(poll.state, 'done');
   assert.deepEqual(poll.results, [{ unitId: 'p9:0', zh: '译文0：The reachable set is invariant.' }]);
+});
+
+await test('switching model and endpoint reuses legacy and current translations while new text uses the selected model', async () => {
+  await resetGlobalSettings({ registryKey: 'sk-migration' });
+  resetTranslateState();
+  const project = await freshProject('source-reuse');
+  const priorModel = 'custom-previous-model';
+  await settingsMod.saveSettings({ model: priorModel });
+  const prior = 'The source is unchanged.';
+  const newer = 'Only the new source needs to be translated.';
+  const cacheFile = path.join(project, '.paperread', 'translation-cache.json');
+  await fs.mkdir(path.dirname(cacheFile), { recursive: true });
+  await fs.writeFile(cacheFile, JSON.stringify({ v: 1, entries: {
+    [tr.cacheKeyFor(priorModel, prior)]: { zh: '保留原有译文。', at: 123 },
+  } }));
+  await settingsMod.saveSettings({ model: 'gpt-6.2-sol', apiBase: 'https://www.dmxapi.cn/v1', apiKey: 'sk-fixture' });
+  const mock = mockFetch(async ({ url, opts, state }) => {
+    recordBatchRequest(state, url, opts);
+    assert.equal(JSON.parse(opts.body).model, 'gpt-6.2-sol');
+    return makeChatResponse(JSON.stringify({ sentences: [{ i: 0, zh: '只翻译新句。' }] }));
+  });
+  tr.__setFetchImpl(mock.fetch);
+  const units = makeUnits({ 'p1:0': prior, 'p2:0': newer });
+  const start = await tr.translateStart({ projectRoot: project, units });
+  assert.equal(start.cached, 1);
+  const { results } = await pollAll(start.jobId);
+  assert.deepEqual(results.map(({ zh }) => zh), ['保留原有译文。', '只翻译新句。']);
+  assert.equal(mock.calls, 1);
+  await settingsMod.saveSettings({ model: 'deepseek-v4-pro', apiBase: 'https://api.deepseek.com' });
+  const second = await tr.translateStart({ projectRoot: project, units });
+  assert.equal(second.cached, 2);
+  assert.equal(mock.calls, 1);
 });
 
 await test('corrupt project cache file is tolerated and rewritten', async () => {
@@ -829,7 +863,7 @@ await test('unparseable output never crashes and is reported as an error', async
   const { last } = await pollAll(start.jobId);
   assert.ok(last.state === 'done' || last.state === 'error');
   assert.ok(last.errors.length >= 1);
-  assert.equal(mock.calls, 2);
+  assert.equal(mock.calls, 6, 'retry the batch, then isolate the two sentences');
 });
 
 // ---------------------------------------------------------------------------
@@ -949,6 +983,60 @@ await test('lookupWord returns IPA/词性/释义/domainNote via deepseek-flash',
   assert.ok(request.system.includes('IPA'));
   assert.ok(request.system.includes('domainNote'));
   assert.ok(request.userContent.includes('单词：model'));
+});
+
+await test('DMXAPI translation and dictionary use the configured model and isolated credentials', async () => {
+  await resetGlobalSettings({ envKey: 'test-deepseek-env' });
+  resetTranslateState();
+  await settingsMod.saveSettings({ apiKey: 'test-deepseek-manual' });
+  await settingsMod.saveSettings({ apiBase: 'https://dmxapi.cn', model: 'deepseek-v4.1-flash-1017' });
+  const empty = await tr.getSettings();
+  assert.equal(empty.apiBase, 'https://www.dmxapi.cn/v1');
+  assert.equal(empty.hasApiKey, false);
+  assert.equal(empty.hasStoredApiKey, false);
+  const mock = mockFetch(async ({ url, opts, state }) => {
+    recordBatchRequest(state, url, opts);
+    const request = state.requests.at(-1);
+    if (request.texts.length) return makeChatResponse(batchJson(request.texts));
+    return makeChatResponse(request.system === tr.DICT_SYSTEM_PROMPT ? dictJson() : '系统是稳定的。');
+  });
+  tr.__setFetchImpl(mock.fetch);
+  await assert.rejects(tr.translateSelection({ text: 'The system remains stable.' }), { code: 'NO_API_KEY' });
+  assert.equal(mock.calls, 0);
+
+  const saved = await tr.saveSettings({ patch: { apiKey: 'test-dmx-translation' } });
+  assert.equal(saved.hasStoredApiKey, true);
+  assert.equal(saved.keySource, 'settings');
+  assert.equal(Object.hasOwn(saved, 'dmxProfiles'), false);
+  assert.equal(Object.hasOwn(saved, 'apiKey'), false);
+  assert.equal((await tr.translateSelection({ text: 'The system remains stable.' })).zh, '系统是稳定的。');
+  assert.equal((await tr.lookupWord({ word: 'model' })).word, 'model');
+  const project = await freshProject('dmx-document');
+  const job = await tr.translateStart({ projectRoot: project, units: makeUnits({ 'p1:0': 'The plant is stable.' }) });
+  const translated = await pollAll(job.jobId);
+  assert.equal(translated.last.state, 'done');
+  assert.equal(translated.results[0].zh, '译文0：The plant is stable.');
+  for (const request of mock.requests) {
+    assert.equal(request.url, 'https://www.dmxapi.cn/v1/chat/completions');
+    assert.equal(request.body.model, 'deepseek-v4.1-flash-1017');
+    assert.equal(request.headers.authorization, 'Bearer test-dmx-translation');
+  }
+
+  await settingsMod.saveSettings({ apiBase: 'https://ssvip.dmxapi.com/v1' });
+  assert.equal((await tr.getSettings()).hasApiKey, false);
+  process.env.DMXAPI_API_KEY = 'test-dmx-env';
+  try {
+    assert.equal((await tr.getSettings()).hasApiKey, false, 'the default DMXAPI environment token is for China');
+    process.env.DMXAPI_BASE_URL = 'https://ssvip.dmxapi.com/v1';
+    assert.equal((await tr.getSettings()).keySource, 'env');
+  } finally {
+    delete process.env.DMXAPI_API_KEY;
+    delete process.env.DMXAPI_BASE_URL;
+  }
+  await settingsMod.saveSettings({ apiBase: 'https://api.deepseek.com' });
+  assert.equal(await settingsMod.resolveApiKey(), 'test-deepseek-env');
+  assert.equal((await tr.getSettings()).hasStoredApiKey, true);
+  await assert.rejects(settingsMod.saveSettings({ apiBase: 'http://www.dmxapi.cn/v1' }), { code: 'BAD_SETTINGS' });
 });
 
 await test('lookupWord accepts fenced JSON output', async () => {

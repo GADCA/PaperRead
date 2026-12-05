@@ -1,5 +1,5 @@
 /**
- * PaperRead — client-features i18n dictionary + shared feature runtime.
+ * PaperThink — client-features i18n dictionary + shared feature runtime.
  *
  * This is the first file of the client-features group (05 sorts before 80..84). It only
  * *defines* shared state on PR — no timers, listeners or DOM access at load time (apart
@@ -48,10 +48,12 @@
     // --- translation controller -------------------------------------------------
     'fx.translateFull': '翻译全文',
     'fx.translateSection': '翻译本节',
+    'fx.translateReturnToReading': '切回阅读模式后可开始翻译。',
     'fx.cancelTranslate': '取消翻译',
     'fx.translateProgress': '翻译进度',
     'fx.translating': '翻译中…',
     'fx.translateDone': '翻译完成',
+    'fx.translateIncomplete': '部分句子待重试',
     'fx.translateCancelled': '翻译已取消',
     'fx.translateFailed': '翻译失败',
     'fx.translateErrors': '{n} 句失败',
@@ -80,7 +82,7 @@
     'fx.unitsCount': '{n} 句',
     'fx.emptyZh': '（暂无译文）',
     'fx.translateNeedsDoc': '请先打开论文工程',
-    'fx.translateNoKey': '未检测到 DEEPSEEK_API_KEY，请在系统环境变量中设置后刷新页面重试。',
+    'fx.translateNoKey': '请到设置的「模型连接」中配置所选服务的 API Key。',
     'fx.translateModuleMissing': '翻译模块未就绪，请刷新页面后重试。',
     'fx.translateHttp': '翻译服务返回错误：{message}',
     'fx.translatePartial': '已完成 {done}/{total}，{failed} 句失败',
@@ -107,6 +109,7 @@
     'fx.selectionDomainHint': '控制科学与工程 · 术语优先',
     // --- annotations ------------------------------------------------------------
     'fx.annotationBadge': '标注 {n}',
+    'fx.annotationNoActive': '没有进行中的标注。',
     'fx.annotationPanel': '标注',
     'fx.annotationPanelTitle': '标注列表',
     'fx.annotationEmpty': '还没有标注。选中正文段落，或使用段落右侧的标注按钮添加。',
@@ -116,7 +119,7 @@
     'fx.annotationNote': '问题 / 想法',
     'fx.annotationNotePh': '记录你不理解或想修改的地方…',
     'fx.annotationClearNote': '清空内容',
-    'fx.annotationClearNoteTip': '一键清空当前「问题 / 想法」，方便重新填写新一轮修改意见',
+    'fx.annotationClearNoteTip': '清空当前「问题 / 想法」',
     'fx.annotationPaneEn': '英文',
     'fx.annotationPaneZh': '中文译文',
     'fx.annotationSuggestion': '修改建议',
@@ -156,6 +159,8 @@
     'fx.annotationPanelCount': '{n} 条',
     'fx.annotationGroupUntitled': '未归入章节',
     'fx.annotationJumpMissing': '找不到对应段落（论文可能已修改）',
+    'fx.annotationUnlocated': '原文已变动，未定位',
+    'fx.annotationUnlocatedHelp': '此批注保留原引用和审阅记录。可在当前正文中对目标句重新添加批注。',
     'fx.annotationSavedToast': '标注已保存',
     'fx.annotationAutoSavedToast': '已自动保存修改的标注',
     'fx.annotationHint': '标注保存在工程的 .paperread/annotations.json',
@@ -195,9 +200,18 @@
     'fx.ctxCopySelection': '复制选中内容',
     // --- AI review reply + approval + live sync ---------------------------------
     'fx.aiCopyPrompt': '复制 AI 审阅指令',
+    'fx.aiPromptShort': '复制审稿提示词',
     'fx.aiCopyPromptTip': '复制一段可直接粘贴给外部 AI 工具的指令，无需手动导出文件',
     'fx.aiPromptCopied': '已复制给 AI 的审阅指令（外部 AI 修改后软件会自动同步）',
     'fx.aiPendingBadge': '待审 {n}',
+    'fx.aiJumpLatestReview': '定位最新待审批的批注',
+    'fx.aiNoPendingReview': '当前没有待审批的批注。',
+    'fx.aiCoveredByMerge': '已随关联修改合入',
+    'fx.aiCoveredByMergeHint': '已批准的关联修改移除了这句，原批注和审阅回复仍保留。',
+    'fx.aiCloseUnlocatedReview': '标记已处理',
+    'fx.aiRevertFeedbackHint': '有新的修改意见时，撤销合并会恢复原文并将这条批注送回 AI 重改。',
+    'fx.aiRevertRequestRevision': '撤销合并并要求重改',
+    'fx.aiRevertedWithRevision': '已撤销合并，修改意见已送回 AI 重改。',
     'fx.aiStatusOpen': '待 AI 回复',
     'fx.aiStatusFollowUp': '待重改（第 {n} 轮）',
     'fx.aiStatusRepliedMod': '待审批 · 建议修改',
@@ -211,7 +225,10 @@
     'fx.aiDiffHeader': '修改对比（红删 / 绿增）',
     'fx.aiOriginalHeader': '原始正文（中英对照 · 可划词翻译 / 给 AI 提问）',
     'fx.aiTranslatingProposed': '正在生成修改后译文…',
-    'fx.aiFollowUpHint': '修改上方「问题 / 想法」并保存后，将自动标为待 AI 重改。',
+    'fx.aiFollowUpHint': '填写新的修改意见并保存，将送回 AI 重改。留空可继续审核当前修改。',
+    'fx.aiRestorePrevious': '恢复上一版 AI 修改',
+    'fx.aiRestorePreviousHint': '恢复后可继续审核和合并上一版修改。',
+    'fx.aiRevisionCancelled': '已取消重改，上一版 AI 修改已恢复。',
     'fx.aiHoverApproveBtn': '点击审批',
     'fx.aiHoverViewBtn': '查看回复',
     'fx.aiHoverAppliedBtn': '查看 / 撤回',
@@ -225,6 +242,13 @@
     'fx.aiApproveBtn': '✓ 认可并合入正文',
     'fx.aiApproving': '合入中…',
     'fx.aiRejectReopenBtn': '退回重改',
+    'fx.aiSourceConflict': '提案需重审',
+    'fx.aiSourceConflictHint': '这份建议引用的原文无法在当前源文件中安全定位。可以保留批注和历史，按当前原文重新审阅。',
+    'fx.aiSourceUnlocated': '无法确认批注对应当前正文中的哪一处。请在当前正文确认目标句段，再发起审阅。',
+    'fx.aiSourceRetry': '按当前原文重新审阅',
+    'fx.aiSourceRetryQueued': '已保留批注和上一轮建议，等待 AI 按当前原文重审。',
+    'fx.aiSourceKeep': '保留当前正文',
+    'fx.aiSourceKeptToast': '已保留当前正文，并结束这条审阅。',
     'fx.aiRejectCloseBtn': '不采纳',
     'fx.aiAcceptDeclineBtn': '认可说明（标记已处理）',
     'fx.aiRevertBtn': '↩ 撤回此条修改',
@@ -316,7 +340,18 @@
     'fx.diffOldContentOnly': '只在旧版本中存在的句子',
     // --- settings ---------------------------------------------------------------
     'fx.settings': '设置',
-    'fx.settingsTitle': 'PaperRead 设置',
+    'fx.settingsTitle': 'PaperThink 设置',
+    'fx.settingsAppearance': '外观与排版',
+    'fx.settingsTheme': '界面模式',
+    'fx.settingsTheme.light': '浅色',
+    'fx.settingsTheme.dark': '深色',
+    'fx.settingsTheme.comfort': '护眼',
+    'fx.settingsPalette': '护眼配色',
+    'fx.settingsPalette.ink': '暖墨',
+    'fx.settingsPalette.pine': '松绿',
+    'fx.settingsPalette.dusk': '暮蓝',
+    'fx.settingsWarmth': '暖色强度',
+    'fx.settingsConnection': '模型连接',
     'fx.settingsModel': '模型',
     'fx.settingsModelNote': '模型名',
     'fx.settingsModelHint': '模型名',
@@ -331,9 +366,36 @@
     'fx.settingsGlossaryPh': '每行“英文=中文”，例如：model predictive control=模型预测控制',
     'fx.settingsGlossaryHint': '附加到翻译提示词，不改动论文文件',
     'fx.settingsApiKey': 'API Key',
+    'fx.settingsProvider': '服务预设',
+    'fx.settingsProviderCustom': '自定义地址',
+    'fx.settingsModelTestTitle': '模型响应测试',
+    'fx.settingsModelTestHint': '用一条示例句检查回复和论文写作格式。测试使用当前连接，可能消耗少量 API 额度。',
+    'fx.settingsModelTestOne': '测试当前模型',
+    'fx.settingsModelTestAll': '测试对话列表',
+    'fx.settingsModelTestKey': '请先为当前连接填写 API Key。',
+    'fx.settingsModelTestCatalog': '未能获取模型列表。可以输入完整模型 ID 后测试当前模型。',
+    'fx.settingsModelTestAccess': '令牌无效或没有模型权限',
+    'fx.settingsModelTestLimit': '达到频率或额度限制',
+    'fx.settingsModelTestTimeout': '请求超时',
+    'fx.settingsModelTestTruncated': '回复达到输出上限',
+    'fx.settingsModelTestRunning': '正在测试 {done} / {total}',
+    'fx.settingsModelTestStarting': '正在读取连接和模型列表…',
+    'fx.settingsModelTestWaiting': '等待结果…',
+    'fx.settingsModelTestPassed': '响应正常 · 写作格式通过',
+    'fx.settingsModelTestFormat': '收到响应 · 写作格式未通过',
+    'fx.settingsModelTestFailed': '请求失败',
+    'fx.settingsModelTestTime': '响应耗时',
+    'fx.settingsDmxCn': 'DMXAPI · 国内站',
+    'fx.settingsDmxCom': 'DMXAPI · 国际站',
+    'fx.settingsDmxModelNote': '从 DMXAPI 模型广场复制令牌有权限的完整模型 ID，选择支持 Chat Completions 的模型。',
+    'fx.settingsDmxModelRequired': '请填写 DMXAPI 模型 ID。可从模型广场复制完整名称。',
+    'fx.settingsDmxCnKey': '填写 DMXAPI 国内站令牌。也可使用启动环境中的 DMXAPI_API_KEY。',
+    'fx.settingsDmxKey': '填写与当前站点配套的 DMXAPI 令牌。使用环境变量时，需要同时设置匹配的 DMXAPI_BASE_URL 和 DMXAPI_API_KEY。',
+    'fx.settingsDmxKeyPlaceholder': '输入所选站点的 DMXAPI 令牌',
+    'fx.settingsKeyPending': '待保存',
     'fx.settingsApiKeyNote': '留空自动读取环境变量 DEEPSEEK_API_KEY',
-    'fx.settingsApiKeyPh': '输入 API Key（留空则自动读取环境变量）',
-    'fx.settingsApiKeyStoredPh': '已手动配置（输入新 Key 覆盖，或点清除改用环境变量）',
+    'fx.settingsApiKeyPh': '输入 API Key',
+    'fx.settingsApiKeyStoredPh': '输入新 Key 以替换',
     'fx.settingsApiKeyClear': '清除',
     'fx.settingsApiKeyShow': '显示 API Key',
     'fx.settingsApiKeyHide': '隐藏 API Key',
@@ -352,7 +414,7 @@
     'fx.settingsLoadFailed': '读取设置失败：{message}',
     'fx.settingsClose': '关闭',
     'fx.settingsSaveHint': '配置保存于 ~/.paperread/settings.json',
-    'fx.settingsReadingSwitches': '阅读与翻译开关',
+    'fx.settingsReadingSwitches': '阅读与翻译',
     'fx.settingsNeedModule': '设置模块未就绪，请刷新页面后重试。',
     // --- shared -----------------------------------------------------------------
     'fx.loading': '加载中…',
@@ -391,13 +453,18 @@
     'fx.wordCountChars': '已选 {chars} 字符',
     // --- usage stats & activity heatmap -----------------------------------------
     'fx.statsTitle': '统计',
+    'fx.statsLoading': '正在读取本机统计…',
+    'fx.statsLoadError': '暂时无法读取本机统计。',
     'fx.statsTabToday': '今日',
-    'fx.statsTabMonth': '本月',
+    'fx.statsTabWeek': '近 7 天',
+    'fx.statsTabMonth': '近 30 天',
     'fx.statsTabAll': '全部',
     'fx.statsTodayLabel': '今日论文时间',
-    'fx.statsMonthLabel': '本月论文时间',
+    'fx.statsWeekLabel': '最近 7 天论文时间',
+    'fx.statsMonthLabel': '最近 30 天论文时间',
     'fx.statsAllLabel': '累计论文时间',
-    'fx.statsRuleTip': '仅在 PaperRead 处于桌面可见前台且活跃时计入；最小化或切到后台不计时',
+    'fx.statsRuleTip': '仅在 PaperThink 处于桌面可见前台且活跃时计入；最小化或切到后台不计时',
+    'fx.statsRuleTitle': '计时规则',
     'fx.statsHour': '小时',
     'fx.statsMin': '分钟',
     'fx.statsSec': '秒',
@@ -409,12 +476,19 @@
     'fx.statsToolbarEmpty': '统计',
     'fx.statsToolbarTip': '查看今日与近一年论文写作/润色统计',
     'fx.statsNoActivity': '无记录',
+    'fx.statsProjectTotal': '本篇论文累计 · {time}',
+    'fx.statsProjectBreakdown': '今天 {today} · 近 7 天 {week}',
+    'fx.statsProjectUnavailable': '暂时无法读取这篇论文的计时记录',
+    'fx.statsProjectLoading': '正在读取计时记录',
     'fx.statsMonthSuffix': '月',
     'fx.statsHourlyTitle': '24 小时时段分布',
+    'fx.statsHourlyTotalTitle': '24 小时时段累计',
     'fx.statsHourlyPeak': '高峰 {range} · {time}',
     'fx.statsHourlyEmpty': '暂无时段记录',
+    'fx.statsHourlyMissing': '另有 {time} 计入总时长，旧记录未保存具体时段。',
     'fx.statsPopDuration': '改论文时长',
     'fx.statsPopHourlyDuration': '时段时长',
+    'fx.statsPopHourlyTotal': '时段累计',
     'fx.statsDateFmt': '{y}年{m}月{d}日',
     // --- ROUND2: diff "hide deleted" view ---------------------------------------
     'fx.diffAccepted': '改后视图',
@@ -425,6 +499,8 @@
     'fx.chatSubtitle': '基于论文上下文回答',
     'fx.chatOpen': '打开 AI 对话',
     'fx.chatClose': '关闭对话',
+    'fx.chatOpenHint': '展开右侧栏，就当前论文向 AI 提问。',
+    'fx.chatCloseHint': '收起右侧 AI 对话栏，继续阅读正文。',
     'fx.chatClear': '清空对话',
     'fx.chatClearConfirm': '清空当前文档的对话记录？',
     'fx.chatClearConfirmShort': '确认清空？',
@@ -439,7 +515,7 @@
     'fx.chatEmpty': '向 AI 提问论文中的问题；在正文中选中片段会自动作为上下文。',
     'fx.chatEmptyExample': '例如：解释选中的这段 / 这个公式的含义 / 本节方法的局限。',
     'fx.chatError': '对话失败：{message}',
-    'fx.chatErrorNoKey': '未检测到 DEEPSEEK_API_KEY，请在系统环境变量中设置后刷新页面。',
+    'fx.chatErrorNoKey': '请到设置的「模型连接」中配置所选服务的 API Key。',
     'fx.chatErrorHttp': '对话服务返回错误：{message}',
     'fx.chatErrorNetwork': '网络错误，请检查连接后重试。',
     'fx.chatRetry': '重试',
@@ -477,6 +553,11 @@
     'fx.dictLoading': '查询中…',
     // --- ROUND3: settings font-size steppers -----------------------------------
     'fx.settingsFonts': '字号',
+    'fx.settingsReaderMargins': '正文留白',
+    'fx.settingsMarginLeft': '左侧',
+    'fx.settingsMarginRight': '右侧',
+    'fx.settingsResetMargins': '恢复默认',
+    'fx.settingsMarginsHelp': '窗口较窄时会按比例收紧留白，给正文留出空间。',
     'fx.settingsReaderFont': '正文字号',
     'fx.settingsUiFont': '界面字号',
     'fx.settingsReaderFontHint': '论文正文、译文、图表题注的字号（12–24 px），即时生效',
@@ -487,6 +568,21 @@
     'fx.fontReset': '恢复默认',
     // --- ROUND3: chat privacy (memory only) ------------------------------------
     'fx.chatNoPersist': '对话仅保存在内存中，关闭面板或切换文档即清空',
+    'fx.chatProvider.deepseek': 'DeepSeek',
+    'fx.chatProvider.openai': 'OpenAI · GPT',
+    'fx.chatProvider.anthropic': 'Anthropic · Claude',
+    'fx.chatProvider.gemini': 'Google · Gemini',
+    'fx.chatProvider.other': '其他可用模型',
+    'fx.chatProvider.current': '当前模型',
+    'fx.chatEffort': '思考强度',
+    'fx.chatModelReasoning': '{model} 的思考强度',
+    'fx.chatEffort.auto': 'Auto',
+    'fx.chatEffort.none': 'Off',
+    'fx.chatEffort.low': 'Low',
+    'fx.chatEffort.medium': 'Medium',
+    'fx.chatEffort.high': 'High',
+    'fx.chatEffort.xhigh': 'Extra High',
+    'fx.chatEffort.max': 'Max',
     'fx.chatClearedOnSwitch': '已切换文档，对话已清空',
     // --- ROUND4: VS Code Codex/Copilot-style chat panel ------------------------
     'fx.chatNew': '新对话',
@@ -494,6 +590,51 @@
     'fx.chatProcessed': '已处理 {n} 秒',
     'fx.chatResponding': '正在响应…',
     'fx.chatEmptySubtitle': '在正文中选中片段会自动作为上下文',
+    'fx.chatMode': '对话模式',
+    'fx.chatMode.chat': '问答',
+    'fx.chatMode.writing': '论文写作',
+    'fx.chatModelBack': '‹ 返回模型列表',
+    'fx.writingTitle': '从正文批注开始审阅',
+    'fx.writingIntro': '先在正文右键添加单句批注，或用段落旁的批注按钮。可在下方补充本轮的整体要求。',
+    'fx.writingWorkspace': '论文写作工作区',
+    'fx.writingWorkspaceLocal': '按当前论文的批注和补充要求生成修改建议。',
+    'fx.writingWorkflow': '读批注 → 回填建议 → 正文审批',
+    'fx.writingPracticeLocal': '练习记录随样板工程保存，无需连接模型。',
+    'fx.writingPracticeTitle': '用样板练习改稿',
+    'fx.writingPracticeIntro': '读取「Discussion」中的样板批注。建议回填后，在正文蓝框中查看并合入。',
+    'fx.writingPracticeRequest': '请把样板「Discussion」最后一句里的“两种影响”写具体。',
+    'fx.writingPracticeAction': '审阅样板批注',
+    'fx.writingPracticeResponse': '样板建议',
+    'fx.writingInput': '补充这轮批注的统一要求，例如保留公式和引用…',
+    'fx.writingHistory': '历史对话',
+    'fx.writingHistoryEmpty': '这个工程还没有写作对话。',
+    'fx.writingConnecting': '正在连接写作服务',
+    'fx.writingReading': '正在读取批注与对应源码',
+    'fx.writingReadingContext': '正在读取模型请求的补充材料',
+    'fx.writingGenerating': '正在等待模型生成审阅建议',
+    'fx.writingCheckingFormat': '正在重新请求符合审阅格式的建议',
+    'fx.writingPreparing': '正在核对修改范围并回填批注',
+    'fx.writingReceiving': '正在接收模型返回的结果',
+    'fx.writingElapsed': '已等待 {time}',
+    'fx.writingWorkingCount': '本轮处理 {n} 条批注',
+    'fx.writingConnectionQuiet': '暂时没有收到写作服务的状态，仍在等待更新。',
+    'fx.writingModelWaiting': '本机写作服务连接正常，模型仍未返回结果。',
+    'fx.writingRequestActive': '本机写作服务连接正常，本轮仍在处理。',
+    'fx.writingLongWait': '本轮仍在进行，你可以继续等待或点击停止。',
+    'fx.writingInterrupted': '写作请求提前结束，可以重试。',
+    'fx.writingLegacy': '旧写作草稿 · {files} 个文件，{changes} 处改动',
+    'fx.writingBefore': '原文',
+    'fx.writingAfter': '建议写入',
+    'fx.writingRemoved': '删除以上原文',
+    'fx.writingLegacyNote': '这份草稿来自旧流程。要继续修改，请在正文留下批注并重新发起审阅。',
+    'fx.writingQueue': '{n} 条批注待 AI 处理',
+    'fx.writingRunNotes': '审阅待处理批注',
+    'fx.writingDefaultRequest': '请按正文中待处理的批注逐条审阅并回填建议。',
+    'fx.writingSubmitted': '本轮已回填 {n} 条建议',
+    'fx.writingRemaining': '还有 {n} 条未回填，可检查批注后再次发起。',
+    'fx.writingAtLine': '第 {n} 行',
+    'fx.writingGoReview': '定位待审批注',
+    'fx.writingApplied': '已写入论文 · 原文已备份',
     'fx.chatSuggestion1': '解释选中的片段',
     'fx.chatSuggestion2': '这个公式的含义',
     'fx.chatSuggestion3': '本节方法的局限',
@@ -504,10 +645,12 @@
     // --- translation controller -------------------------------------------------
     'fx.translateFull': 'Translate all',
     'fx.translateSection': 'Translate section',
+    'fx.translateReturnToReading': 'Switch to reading mode to start translation.',
     'fx.cancelTranslate': 'Cancel translation',
     'fx.translateProgress': 'Translation progress',
     'fx.translating': 'Translating…',
     'fx.translateDone': 'Translation finished',
+    'fx.translateIncomplete': 'Some sentences need a retry',
     'fx.translateCancelled': 'Translation cancelled',
     'fx.translateFailed': 'Translation failed',
     'fx.translateErrors': '{n} sentence(s) failed',
@@ -536,7 +679,7 @@
     'fx.unitsCount': '{n} sentences',
     'fx.emptyZh': '(no translation yet)',
     'fx.translateNeedsDoc': 'Open a paper project first',
-    'fx.translateNoKey': 'DEEPSEEK_API_KEY was not found. Set it in the system environment variables, then refresh the page.',
+    'fx.translateNoKey': 'Set the API key for the selected service under Model connection in Settings.',
     'fx.translateModuleMissing': 'Translation module is not ready. Refresh the page and retry.',
     'fx.translateHttp': 'Translation service error: {message}',
     'fx.translatePartial': '{done}/{total} done, {failed} failed',
@@ -563,6 +706,7 @@
     'fx.selectionDomainHint': 'control science terminology',
     // --- annotations ------------------------------------------------------------
     'fx.annotationBadge': 'Notes {n}',
+    'fx.annotationNoActive': 'No active annotations.',
     'fx.annotationPanel': 'Notes',
     'fx.annotationPanelTitle': 'Annotations',
     'fx.annotationEmpty': 'No annotations yet. Select a paragraph or use the gutter button to add one.',
@@ -572,7 +716,7 @@
     'fx.annotationNote': 'Question / thought',
     'fx.annotationNotePh': 'What is unclear or should be changed?',
     'fx.annotationClearNote': 'Clear',
-    'fx.annotationClearNoteTip': 'Clear the current "Question / thought" text to write new feedback for another round',
+    'fx.annotationClearNoteTip': 'Clear the current "Question / thought" text',
     'fx.annotationPaneEn': 'English',
     'fx.annotationPaneZh': 'Chinese',
     'fx.annotationSuggestion': 'Suggested rewrite',
@@ -612,6 +756,8 @@
     'fx.annotationPanelCount': '{n}',
     'fx.annotationGroupUntitled': 'No section',
     'fx.annotationJumpMissing': 'Paragraph not found (the paper may have changed)',
+    'fx.annotationUnlocated': 'Source location unavailable',
+    'fx.annotationUnlocatedHelp': 'This note retains the original quotation and review. You can annotate the current sentence in the document.',
     'fx.annotationSavedToast': 'Annotation saved',
     'fx.annotationAutoSavedToast': 'Changes auto-saved',
     'fx.annotationHint': 'Annotations are stored in .paperread/annotations.json',
@@ -651,9 +797,18 @@
     'fx.ctxCopySelection': 'Copy selection',
     // --- AI review reply + approval + live sync ---------------------------------
     'fx.aiCopyPrompt': 'Copy AI prompt',
+    'fx.aiPromptShort': 'Copy review prompt',
     'fx.aiCopyPromptTip': 'Copy a ready-to-paste prompt for your external AI tool (no manual export needed)',
-    'fx.aiPromptCopied': 'AI review prompt copied (PaperRead auto-syncs when AI replies)',
+    'fx.aiPromptCopied': 'AI review prompt copied (PaperThink auto-syncs when AI replies)',
     'fx.aiPendingBadge': '{n} to review',
+    'fx.aiJumpLatestReview': 'Find the latest review',
+    'fx.aiNoPendingReview': 'There are no pending reviews.',
+    'fx.aiCoveredByMerge': 'Resolved by a related merge',
+    'fx.aiCoveredByMergeHint': 'An approved edit removed this sentence. The original note and review are kept.',
+    'fx.aiCloseUnlocatedReview': 'Mark as handled',
+    'fx.aiRevertFeedbackHint': 'Reverting with new feedback restores the original text and sends the note back for revision.',
+    'fx.aiRevertRequestRevision': 'Revert and request revision',
+    'fx.aiRevertedWithRevision': 'Merge reverted. Feedback is ready for the next AI revision.',
     'fx.aiStatusOpen': 'Awaiting AI',
     'fx.aiStatusFollowUp': 'Revise (Round {n})',
     'fx.aiStatusRepliedMod': 'AI proposed edit',
@@ -667,7 +822,10 @@
     'fx.aiDiffHeader': 'Revision diff (red removed / green added)',
     'fx.aiOriginalHeader': 'Original text (EN/ZH · select words to translate or ask AI)',
     'fx.aiTranslatingProposed': 'Translating revised text…',
-    'fx.aiFollowUpHint': 'Edit your note above and save to automatically send back for another AI revision.',
+    'fx.aiFollowUpHint': 'Save new feedback to request another AI revision. Leave it blank to keep reviewing the current proposal.',
+    'fx.aiRestorePrevious': 'Restore previous AI revision',
+    'fx.aiRestorePreviousHint': 'Restore the previous proposal to review and merge it.',
+    'fx.aiRevisionCancelled': 'Revision request canceled. Previous AI proposal restored.',
     'fx.aiHoverApproveBtn': 'Review & Approve',
     'fx.aiHoverViewBtn': 'View reply',
     'fx.aiHoverAppliedBtn': 'View / Revert',
@@ -681,6 +839,13 @@
     'fx.aiApproveBtn': '✓ Approve & apply to manuscript',
     'fx.aiApproving': 'Applying…',
     'fx.aiRejectReopenBtn': 'Ask AI to revise',
+    'fx.aiSourceConflict': 'Review needs refreshing',
+    'fx.aiSourceConflictHint': 'The source quoted by this proposal cannot be safely located in the current file. You can request a new review and keep your note and review history.',
+    'fx.aiSourceUnlocated': 'The current passage for this note could not be confirmed. Find the intended sentence or paragraph in the current draft before requesting another review.',
+    'fx.aiSourceRetry': 'Review against current source',
+    'fx.aiSourceRetryQueued': 'Your note and prior proposal were kept. The note is ready for another AI review.',
+    'fx.aiSourceKeep': 'Keep current manuscript',
+    'fx.aiSourceKeptToast': 'The current text was kept and this review was closed.',
     'fx.aiRejectCloseBtn': 'Dismiss',
     'fx.aiAcceptDeclineBtn': 'Acknowledge reply',
     'fx.aiRevertBtn': '↩ Revert change',
@@ -772,7 +937,18 @@
     'fx.diffOldContentOnly': 'Sentences that only exist in the original',
     // --- settings ---------------------------------------------------------------
     'fx.settings': 'Settings',
-    'fx.settingsTitle': 'PaperRead settings',
+    'fx.settingsTitle': 'PaperThink settings',
+    'fx.settingsAppearance': 'Appearance & layout',
+    'fx.settingsTheme': 'Color mode',
+    'fx.settingsTheme.light': 'Light',
+    'fx.settingsTheme.dark': 'Dark',
+    'fx.settingsTheme.comfort': 'Eye comfort',
+    'fx.settingsPalette': 'Comfort palette',
+    'fx.settingsPalette.ink': 'Warm ink',
+    'fx.settingsPalette.pine': 'Pine',
+    'fx.settingsPalette.dusk': 'Dusk',
+    'fx.settingsWarmth': 'Warmth',
+    'fx.settingsConnection': 'Model connection',
     'fx.settingsModel': 'Model',
     'fx.settingsModelNote': 'model name',
     'fx.settingsModelHint': 'model name',
@@ -787,9 +963,36 @@
     'fx.settingsGlossaryPh': 'One “english=中文” per line, e.g. model predictive control=模型预测控制',
     'fx.settingsGlossaryHint': 'appended to translation prompts only',
     'fx.settingsApiKey': 'API Key',
+    'fx.settingsProvider': 'Service preset',
+    'fx.settingsProviderCustom': 'Custom URL',
+    'fx.settingsModelTestTitle': 'Model response test',
+    'fx.settingsModelTestHint': 'Check response and writing format with a sample sentence. Testing uses this connection and may consume API credits.',
+    'fx.settingsModelTestOne': 'Test current model',
+    'fx.settingsModelTestAll': 'Test chat models',
+    'fx.settingsModelTestKey': 'Enter an API key for this connection first.',
+    'fx.settingsModelTestCatalog': 'Could not load the model list. Enter the exact model ID to test it directly.',
+    'fx.settingsModelTestAccess': 'Key invalid or model access denied',
+    'fx.settingsModelTestLimit': 'Rate or usage limit',
+    'fx.settingsModelTestTimeout': 'Request timed out',
+    'fx.settingsModelTestTruncated': 'Output limit reached',
+    'fx.settingsModelTestRunning': 'Testing {done} / {total}',
+    'fx.settingsModelTestStarting': 'Loading the connection and model list…',
+    'fx.settingsModelTestWaiting': 'Waiting for result…',
+    'fx.settingsModelTestPassed': 'Response received · Writing format passed',
+    'fx.settingsModelTestFormat': 'Response received · Writing format failed',
+    'fx.settingsModelTestFailed': 'Request failed',
+    'fx.settingsModelTestTime': 'Response time',
+    'fx.settingsDmxCn': 'DMXAPI · China',
+    'fx.settingsDmxCom': 'DMXAPI · International',
+    'fx.settingsDmxModelNote': 'Copy the exact model ID allowed by your DMXAPI token. Use a model that supports Chat Completions.',
+    'fx.settingsDmxModelRequired': 'Enter the full DMXAPI model ID from its model catalog.',
+    'fx.settingsDmxCnKey': 'Enter your DMXAPI China token, or use DMXAPI_API_KEY in the launch environment.',
+    'fx.settingsDmxKey': 'Use a DMXAPI token issued for this site. To use environment variables, set both DMXAPI_BASE_URL and DMXAPI_API_KEY.',
+    'fx.settingsDmxKeyPlaceholder': 'Enter the DMXAPI token for this site',
+    'fx.settingsKeyPending': 'Unsaved',
     'fx.settingsApiKeyNote': 'leave blank to read DEEPSEEK_API_KEY env var',
-    'fx.settingsApiKeyPh': 'Enter API Key (blank uses environment variable)',
-    'fx.settingsApiKeyStoredPh': 'Saved manually (enter new key to replace, or Clear for env)',
+    'fx.settingsApiKeyPh': 'Enter API key',
+    'fx.settingsApiKeyStoredPh': 'Enter a new key to replace it',
     'fx.settingsApiKeyClear': 'Clear',
     'fx.settingsApiKeyShow': 'Show API Key',
     'fx.settingsApiKeyHide': 'Hide API Key',
@@ -808,7 +1011,7 @@
     'fx.settingsLoadFailed': 'Could not load settings: {message}',
     'fx.settingsClose': 'Close',
     'fx.settingsSaveHint': 'Stored at ~/.paperread/settings.json',
-    'fx.settingsReadingSwitches': 'Reading & translation switches',
+    'fx.settingsReadingSwitches': 'Reading & translation',
     'fx.settingsNeedModule': 'Settings module is not ready. Refresh the page and retry.',
     // --- shared -----------------------------------------------------------------
     'fx.loading': 'Loading…',
@@ -847,13 +1050,18 @@
     'fx.wordCountChars': '{chars} chars',
     // --- usage stats & activity heatmap -----------------------------------------
     'fx.statsTitle': 'Statistics',
+    'fx.statsLoading': 'Reading local statistics…',
+    'fx.statsLoadError': 'Local statistics could not be read.',
     'fx.statsTabToday': 'Today',
-    'fx.statsTabMonth': 'Month',
+    'fx.statsTabWeek': 'Last 7 days',
+    'fx.statsTabMonth': 'Last 30 days',
     'fx.statsTabAll': 'All',
     'fx.statsTodayLabel': 'Paper time today',
-    'fx.statsMonthLabel': 'Paper time this month',
+    'fx.statsWeekLabel': 'Paper time in the last 7 days',
+    'fx.statsMonthLabel': 'Paper time in the last 30 days',
     'fx.statsAllLabel': 'Total paper time',
-    'fx.statsRuleTip': 'Counts only while PaperRead is visible in the foreground and active; minimized/background time is excluded',
+    'fx.statsRuleTip': 'Counts only while PaperThink is visible in the foreground and active; minimized/background time is excluded',
+    'fx.statsRuleTitle': 'How time is counted',
     'fx.statsHour': 'h',
     'fx.statsMin': 'min',
     'fx.statsSec': 's',
@@ -865,12 +1073,19 @@
     'fx.statsToolbarEmpty': 'Stats',
     'fx.statsToolbarTip': 'View today & past-year writing/review statistics',
     'fx.statsNoActivity': 'No activity',
+    'fx.statsProjectTotal': 'Total paper time · {time}',
+    'fx.statsProjectBreakdown': 'Today: {today} · Last 7 days: {week}',
+    'fx.statsProjectUnavailable': 'Paper time is temporarily unavailable',
+    'fx.statsProjectLoading': 'Loading paper time',
     'fx.statsMonthSuffix': '',
     'fx.statsHourlyTitle': '24-hour distribution',
+    'fx.statsHourlyTotalTitle': '24-hour slot totals',
     'fx.statsHourlyPeak': 'Peak {range} · {time}',
     'fx.statsHourlyEmpty': 'No hourly data yet',
+    'fx.statsHourlyMissing': '{time} is included in the total. Older records have no hour for it.',
     'fx.statsPopDuration': 'Paper time',
     'fx.statsPopHourlyDuration': 'Slot time',
+    'fx.statsPopHourlyTotal': 'Slot total',
     'fx.statsDateFmt': '{y}-{m}-{d}',
     // --- ROUND2: diff "hide deleted" view ---------------------------------------
     'fx.diffAccepted': 'Accepted view',
@@ -881,6 +1096,8 @@
     'fx.chatSubtitle': 'Answers grounded in the paper context',
     'fx.chatOpen': 'Open AI chat',
     'fx.chatClose': 'Close chat',
+    'fx.chatOpenHint': 'Open the right sidebar to ask AI about this paper.',
+    'fx.chatCloseHint': 'Collapse the AI sidebar to continue reading.',
     'fx.chatClear': 'Clear chat',
     'fx.chatClearConfirm': 'Clear the conversation for this document?',
     'fx.chatClearConfirmShort': 'Confirm?',
@@ -895,7 +1112,7 @@
     'fx.chatEmpty': 'Ask questions about the paper; selecting text in the reader adds it as context automatically.',
     'fx.chatEmptyExample': 'Try: explain the selected passage / what this formula means / limitations of this section’s method.',
     'fx.chatError': 'Chat failed: {message}',
-    'fx.chatErrorNoKey': 'DEEPSEEK_API_KEY was not found. Set it in the system environment variables and refresh the page.',
+    'fx.chatErrorNoKey': 'Set the API key for the selected service under Model connection in Settings.',
     'fx.chatErrorHttp': 'Chat service error: {message}',
     'fx.chatErrorNetwork': 'Network error. Check your connection and retry.',
     'fx.chatRetry': 'Retry',
@@ -933,6 +1150,11 @@
     'fx.dictLoading': 'Looking up…',
     // --- ROUND3: settings font-size steppers -----------------------------------
     'fx.settingsFonts': 'Font size',
+    'fx.settingsReaderMargins': 'Reading margins',
+    'fx.settingsMarginLeft': 'Left',
+    'fx.settingsMarginRight': 'Right',
+    'fx.settingsResetMargins': 'Restore defaults',
+    'fx.settingsMarginsHelp': 'Margins shrink proportionally in narrow windows to leave space for the text.',
     'fx.settingsReaderFont': 'Reader text size',
     'fx.settingsUiFont': 'Interface text size',
     'fx.settingsReaderFontHint': 'Paper body, translations, captions (12–24 px) — applies immediately',
@@ -943,6 +1165,21 @@
     'fx.fontReset': 'Reset',
     // --- ROUND3: chat privacy (memory only) ------------------------------------
     'fx.chatNoPersist': 'Conversation is kept in memory only; closing the panel or switching documents clears it',
+    'fx.chatProvider.deepseek': 'DeepSeek',
+    'fx.chatProvider.openai': 'OpenAI · GPT',
+    'fx.chatProvider.anthropic': 'Anthropic · Claude',
+    'fx.chatProvider.gemini': 'Google · Gemini',
+    'fx.chatProvider.other': 'Other available models',
+    'fx.chatProvider.current': 'Current model',
+    'fx.chatEffort': 'Reasoning effort',
+    'fx.chatModelReasoning': 'Reasoning effort for {model}',
+    'fx.chatEffort.auto': 'Auto',
+    'fx.chatEffort.none': 'Off',
+    'fx.chatEffort.low': 'Low',
+    'fx.chatEffort.medium': 'Medium',
+    'fx.chatEffort.high': 'High',
+    'fx.chatEffort.xhigh': 'Extra High',
+    'fx.chatEffort.max': 'Max',
     'fx.chatClearedOnSwitch': 'Document changed — conversation cleared',
     // --- ROUND4: VS Code Codex/Copilot-style chat panel ------------------------
     'fx.chatNew': 'New chat',
@@ -950,6 +1187,51 @@
     'fx.chatProcessed': 'Processed in {n}s',
     'fx.chatResponding': 'Responding…',
     'fx.chatEmptySubtitle': 'Select text in the paper to add it as context automatically',
+    'fx.chatMode': 'Chat mode',
+    'fx.chatMode.chat': 'Ask',
+    'fx.chatMode.writing': 'Write',
+    'fx.chatModelBack': '‹ Back to models',
+    'fx.writingTitle': 'Start with annotations',
+    'fx.writingIntro': 'Add a sentence or paragraph annotation in the paper. Use the composer for instructions that apply to the whole round.',
+    'fx.writingWorkspace': 'Paper writing workspace',
+    'fx.writingWorkspaceLocal': 'Prepare replies to the current paper’s annotations and your additional instructions.',
+    'fx.writingWorkflow': 'Read notes → Submit replies → Review in paper',
+    'fx.writingPracticeLocal': 'Practice history stays in the sample project. No model connection is needed.',
+    'fx.writingPracticeTitle': 'Practice editing a sample paper',
+    'fx.writingPracticeIntro': 'Run the sample note in Discussion. Open the blue review mark in the paper to approve and merge the change.',
+    'fx.writingPracticeRequest': 'Please name the two effects in the last sentence of Discussion.',
+    'fx.writingPracticeAction': 'Review the sample note',
+    'fx.writingPracticeResponse': 'Sample suggestion',
+    'fx.writingInput': 'Add shared instructions for this round, such as preserving equations and citations…',
+    'fx.writingHistory': 'Writing history',
+    'fx.writingHistoryEmpty': 'This project has no writing conversations yet.',
+    'fx.writingConnecting': 'Connecting to the writing service',
+    'fx.writingReading': 'Reading annotations and source',
+    'fx.writingReadingContext': 'Reading additional material requested by the model',
+    'fx.writingGenerating': 'Waiting for the model to draft review suggestions',
+    'fx.writingCheckingFormat': 'Requesting a new reply in the review format',
+    'fx.writingPreparing': 'Checking anchors and submitting replies',
+    'fx.writingReceiving': 'Receiving the model response',
+    'fx.writingElapsed': 'Elapsed {time}',
+    'fx.writingWorkingCount': 'Reviewing {n} annotations',
+    'fx.writingConnectionQuiet': 'No recent status from the writing service. Still waiting for an update.',
+    'fx.writingModelWaiting': 'The local writing service is connected. Waiting for the model to respond.',
+    'fx.writingRequestActive': 'The local writing service is connected and the request is still in progress.',
+    'fx.writingLongWait': 'The request is still open. You can keep waiting or click Stop.',
+    'fx.writingInterrupted': 'The writing request ended early. You can retry.',
+    'fx.writingLegacy': 'Earlier writing draft · {files} files, {changes} changes',
+    'fx.writingBefore': 'Before',
+    'fx.writingAfter': 'Proposed source',
+    'fx.writingRemoved': 'Remove the source above',
+    'fx.writingLegacyNote': 'This draft is from the earlier workflow. Add an annotation in the paper to submit it for review.',
+    'fx.writingQueue': '{n} notes awaiting AI review',
+    'fx.writingRunNotes': 'Review pending notes',
+    'fx.writingDefaultRequest': 'Review the pending annotations in the paper and submit a reply for each.',
+    'fx.writingSubmitted': '{n} replies submitted this round',
+    'fx.writingRemaining': '{n} notes still need a reply. Check their annotations before trying again.',
+    'fx.writingAtLine': 'line {n}',
+    'fx.writingGoReview': 'Locate pending review',
+    'fx.writingApplied': 'Written · Original source backed up',
     'fx.chatSuggestion1': 'Explain the selected passage',
     'fx.chatSuggestion2': 'What does this formula mean?',
     'fx.chatSuggestion3': 'Limitations of this section’s method',
@@ -1724,16 +2006,21 @@
     return null;
   };
 
-  dom.flash = function (el) {
+  const flashTimers = new WeakMap();
+  dom.flash = function (el, className = 'prfx-flash') {
     if (!el || !el.classList) return;
-    el.classList.add('prfx-flash');
-    window.setTimeout(function () {
-      try {
-        el.classList.remove('prfx-flash');
-      } catch (error) {
-        /* ignore */
-      }
-    }, 1600);
+    const previous = flashTimers.get(el);
+    if (previous) {
+      window.clearTimeout(previous.timer);
+      el.classList.remove(previous.className);
+      el.getBoundingClientRect(); // Commit the removal so repeated clicks replay the pulse.
+    }
+    el.classList.add(className);
+    const timer = window.setTimeout(function () {
+      el.classList.remove(className);
+      flashTimers.delete(el);
+    }, 1700);
+    flashTimers.set(el, { timer, className });
   };
 
   dom.jumpToBlock = function (blockId) {
@@ -1749,7 +2036,7 @@
     var el = dom.findBlockEl(blockId);
     if (!jumped && el) {
       try {
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        el.scrollIntoView({ behavior: PR.motion.scroll(), block: 'center' });
       } catch (error) {
         try {
           el.scrollIntoView();
@@ -1776,7 +2063,7 @@
     var el = dom.findSectionEl(sectionId);
     if (!jumped && el) {
       try {
-        el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        el.scrollIntoView({ behavior: PR.motion.scroll(), block: 'start' });
       } catch (error) {
         try {
           el.scrollIntoView();
@@ -1823,7 +2110,7 @@
         className: fx.cls('prfx-select', p.className),
         value: p.value == null ? '' : String(p.value),
         disabled: !!p.disabled,
-        title: p.title || undefined,
+        'data-pr-hint': p.title || undefined,
         'aria-label': p.label || undefined,
         onChange: function (event) {
           if (typeof p.onChange === 'function') p.onChange(event.target.value);
@@ -1865,7 +2152,7 @@
     }
     return h(
       'label',
-      { className: fx.cls('prfx-check', p.className), title: p.title || undefined },
+      { className: fx.cls('prfx-check', p.className), 'data-pr-hint': p.title || undefined },
       h('input', {
         type: 'checkbox',
         checked: !!p.checked,
@@ -1890,6 +2177,7 @@
         icon: p.icon,
         disabled: !!p.disabled,
         title: p.title,
+        hintDetail: p.hintDetail,
         className: p.className,
         onClick: typeof p.onClick === 'function' ? p.onClick : undefined,
       };
@@ -1902,6 +2190,10 @@
     delete merged.primary;
     delete merged.danger;
     delete merged.children;
+    merged['data-pr-hint'] = p.title || undefined;
+    merged['data-pr-hint-detail'] = p.hintDetail || undefined;
+    delete merged.title;
+    delete merged.hintDetail;
     return h('button', merged, content);
   };
 
@@ -1912,6 +2204,7 @@
       return h(PR.IconButton, {
         icon: p.icon,
         title: p.title,
+        hintDetail: p.hintDetail,
         active: !!p.active,
         size: p.size,
         className: p.className,
@@ -1923,6 +2216,11 @@
     merged.type = merged.type || 'button';
     merged.className = fx.cls('prfx-iconbtn', p.className);
     delete merged.children;
+    merged['data-pr-hint'] = p.title || undefined;
+    merged['data-pr-hint-detail'] = p.hintDetail || undefined;
+    merged['aria-label'] = p['aria-label'] || p.title || undefined;
+    delete merged.title;
+    delete merged.hintDetail;
     return h('button', merged, content);
   };
 
@@ -1952,7 +2250,7 @@
     var pct = total > 0 ? Math.round((done / total) * 100) : 0;
     return h(
       'div',
-      { className: fx.cls('prfx-progress', p.className), title: p.title || undefined, role: 'progressbar', 'aria-valuenow': done, 'aria-valuemin': 0, 'aria-valuemax': total },
+      { className: fx.cls('prfx-progress', p.className), 'data-pr-hint': p.title || undefined, role: 'progressbar', 'aria-valuenow': done, 'aria-valuemin': 0, 'aria-valuemax': total },
       h('div', { className: 'prfx-progress-bar', style: { width: pct + '%' } }),
     );
   };
@@ -1988,7 +2286,7 @@
     if (typeof PR.Modal === 'function') {
       return h(
         PR.Modal,
-        { open: p.open !== false, title: p.title, onClose: p.onClose, footer: p.footer, width: p.width },
+        { open: p.open !== false, title: p.title, onClose: p.onClose, footer: p.footer, width: p.width, className: p.className },
         p.children,
       );
     }
@@ -2029,7 +2327,7 @@
           { className: 'prfx-modal-head' },
           h('div', { className: 'prfx-modal-title' }, p.title),
           typeof p.onClose === 'function'
-            ? h('button', { type: 'button', className: 'prfx-iconbtn', title: PR.tf('fx.close'), 'aria-label': PR.tf('fx.close'), onClick: p.onClose }, '×')
+            ? h('button', { type: 'button', className: 'prfx-iconbtn', 'data-pr-hint': PR.tf('fx.close'), 'aria-label': PR.tf('fx.close'), onClick: p.onClose }, '×')
             : null,
         ),
         h('div', { className: 'prfx-modal-body' }, p.children),
@@ -2121,7 +2419,7 @@
       if (this.state.error) {
         return h(
           'span',
-          { className: 'prfx-muted prfx-small', title: String((this.state.error && this.state.error.message) || '') },
+          { className: 'prfx-muted prfx-small', 'data-pr-hint': String((this.state.error && this.state.error.message) || '') },
           '[' + ((this.props && this.props.label) || 'feature') + ': ' + PR.tf('fx.failed') + ']',
         );
       }
@@ -2241,16 +2539,23 @@
     '.prfx-wordcount-with-chat{right:calc(var(--pr-right-width,360px) + 20px)}',
     'body[data-ds-dark-theme] .prfx-wordcount{background:rgba(27,30,36,.78);border-color:rgba(255,255,255,.1);box-shadow:0 2px 12px rgba(0,0,0,.25)}',
     // ---- minimalist writing-time statistics card & 52-week blue activity heatmap ----
-    '.prfx-stats-card{width:100%;box-sizing:border-box;padding:26px 30px 28px;border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:14px;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2329);box-shadow:0 8px 28px rgba(15,23,42,.05);display:flex;flex-direction:column;gap:18px}',
-    '.prfx-stats-card-modal{border:none;box-shadow:none;padding:6px 4px 10px;background:transparent}',
-    '.prfx-stats-card-embedded{border:none;border-radius:0;box-shadow:none;padding:0;background:transparent}',
-    '.prfx-stats-head{display:flex;align-items:center;justify-content:space-between;gap:12px}',
-    '.prfx-stats-title{font-size:1.45em;font-weight:700;letter-spacing:-.01em;color:var(--dsw-alias-label-primary,#1f2329);margin:0}',
-    '.prfx-stats-seg{display:inline-flex;align-items:center;gap:2px;padding:3px;border-radius:9px;background:var(--dsw-alias-bg-layer-2,#f1f3f6)}',
-    '.prfx-stats-seg-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5c6573);font:inherit;font-size:.86em;font-weight:500;padding:5px 13px;border-radius:7px;cursor:pointer;line-height:1.3;transition:background .12s ease,color .12s ease,box-shadow .12s ease}',
+    '.prfx-stats-dialog{border-radius:16px}',
+    '.prfx-stats-dialog .pr-modal-head,.prfx-stats-dialog .pr-modal-body{padding-inline:clamp(14px,3.15vw,26px)}',
+    '.prfx-stats-dialog .pr-modal-body,.prfx-stats-dialog .prfx-heatmap-wrap{scrollbar-width:thin;scrollbar-color:var(--dsw-alias-border-l2) transparent}',
+    '.prfx-stats-card{width:100%;display:flex;flex-direction:column;gap:17px;padding:4px 0 6px}',
+    '.prfx-stats-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:9px}',
+    '.prfx-stats-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:140px;color:var(--dsw-alias-label-secondary,#5c6573)}',
+    '.prfx-stats-seg{position:relative;display:inline-grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:4px;border-radius:12px;background:var(--dsw-alias-bg-layer-2,#f1f3f6);max-width:100%;isolation:isolate}',
+    '.prfx-stats-seg-slider{position:absolute;top:4px;bottom:4px;inset-inline-start:4px;width:calc((100% - 8px) / 4);transform:translateX(calc(var(--pr-stats-seg-position) * 100%));pointer-events:none;z-index:-1}',
+    '.prfx-stats-seg-slider:dir(rtl){transform:translateX(calc(var(--pr-stats-seg-position) * -100%))}',
+    '.prfx-stats-seg-pill{display:block;height:100%;border-radius:8px;background:var(--dsw-alias-bg-base,#fff);box-shadow:0 1px 4px #0f172a1a,0 0 0 1px color-mix(in srgb,var(--dsw-alias-brand-primary,#2f6feb) 11%,transparent)}',
+    '.prfx-stats-seg-btn{border:none;background:transparent;color:var(--dsw-alias-label-secondary,#5c6573);font:inherit;font-size:.83em;font-weight:500;padding:7px clamp(7px,1.35vw,15px);min-height:34px;border-radius:8px;cursor:pointer;line-height:1.2;white-space:nowrap}',
+    '.prfx-stats-seg-btn:focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#2f6feb);outline-offset:-2px}',
     '.prfx-stats-seg-btn:hover{color:var(--dsw-alias-label-primary,#1f2329)}',
-    '.prfx-stats-seg-on{background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#1f2329);font-weight:600;box-shadow:0 1px 3px rgba(15,23,42,.1)}',
+    '.prfx-stats-seg-on{color:var(--dsw-alias-label-primary,#1f2329);font-weight:650}',
+    '@media(max-width:520px){.prfx-stats-seg{width:100%}.prfx-stats-seg-btn{padding:6px 3px;font-size:.8em}}',
     '.prfx-stats-hero{display:flex;flex-direction:column;gap:8px}',
+    '.prfx-stats-period-data{display:flex;flex-direction:column;gap:8px}',
     '.prfx-stats-labelrow{display:inline-flex;align-items:center;gap:6px;font-size:.9em;color:var(--dsw-alias-label-secondary,#5c6573)}',
     '.prfx-stats-info{display:inline-flex;align-items:center;justify-content:center;width:15px;height:15px;border-radius:50%;border:1px solid var(--dsw-alias-border-l2,#cbd5e1);font-size:10px;font-style:normal;color:var(--dsw-alias-label-secondary,#5c6573);cursor:help;line-height:1}',
     '.prfx-stats-bignum{display:flex;align-items:baseline;gap:6px;flex-wrap:wrap;font-variant-numeric:tabular-nums;line-height:1.1;margin:2px 0}',
@@ -2292,8 +2597,6 @@
     '.prfx-stats-pop-val-muted{font-weight:500;color:var(--dsw-alias-label-secondary,#64748b)}',
     '.prfx-stats-pop-sep{height:1px;background:var(--dsw-alias-border-l1,#eef1f6);margin:1px 0}',
     '.prfx-stats-pop-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:.8em;color:var(--dsw-alias-label-secondary,#64748b);font-variant-numeric:tabular-nums}',
-    '.prfx-stats-pill{display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}',
-    '.prfx-stats-live-dot{width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-brand-primary,#2f6feb);flex:none}',
     // ---- compact sidebar translation status + hover tooltip + settings switches ----
     '.prfx-side-tx{display:flex;flex-direction:column;gap:5px}',
     '.prfx-side-tx-row{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:.82em;line-height:1.35}',
@@ -2305,20 +2608,13 @@
     '.prfx-badge-retry:active:not(:disabled){transform:scale(.97)}',
     '.prfx-err-retry{display:block;width:100%;text-align:left;padding:5px 8px;border-radius:7px;border:1px solid rgba(217,48,38,.32);background:rgba(217,48,38,.06);font:inherit;cursor:pointer;transition:background .12s ease,border-color .12s ease}',
     '.prfx-err-retry:hover{background:rgba(217,48,38,.12);border-color:rgba(217,48,38,.6)}',
-    '.prfx-settings-switches{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px;padding:6px 0 4px}',
-    '.prfx-label-note{font-weight:400;color:var(--dsw-alias-label-secondary,#64748b);font-size:.9em}',
-    '.prfx-key-row{display:flex;align-items:center;gap:6px}',
-    '.prfx-key-wrap{position:relative;flex:1 1 auto;min-width:0;display:flex;align-items:center}',
-    '.prfx-key-input{padding-right:34px!important;font-family:var(--pr-mono,monospace)}',
-    '.prfx-key-eye{position:absolute;right:5px;top:50%;transform:translateY(-50%);display:inline-flex;align-items:center;justify-content:center;width:26px;height:26px;border:none;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary,#64748b);cursor:pointer;padding:0}',
-    '.prfx-key-eye:hover{background:var(--dsw-alias-bg-layer-2,#eef1f6);color:var(--dsw-alias-label-primary,#1f2329)}',
-    '.prfx-key-head{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}',
     // ---- 24-hour smooth spline area chart inside StatsCard ----
     '.prfx-hourly{display:flex;flex-direction:column;gap:6px;margin-top:4px}',
-    '.prfx-hourly-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:.82em;color:var(--dsw-alias-label-secondary,#5c6573);font-variant-numeric:tabular-nums}',
+    '.prfx-hourly-head{display:flex;align-items:center;justify-content:space-between;gap:6px 10px;flex-wrap:wrap;font-size:.82em;color:var(--dsw-alias-label-secondary,#5c6573);font-variant-numeric:tabular-nums}',
     '.prfx-hourly-hover{color:var(--dsw-alias-brand-primary,#2f6feb);font-weight:600}',
+    '.prfx-hourly-missing{font-size:.76em;color:var(--dsw-alias-label-secondary,#64748b);line-height:1.4}',
     '.prfx-hourly-stage{position:relative;width:100%}',
-    '.prfx-hourly-svg{width:100%;height:112px;display:block;overflow:visible}',
+    '.prfx-hourly-svg{width:100%;height:132px;display:block;overflow:visible}',
     '.prfx-hourly-gridline{stroke:var(--dsw-alias-border-l1,#e5e7eb);stroke-width:1;stroke-dasharray:3 3}',
     '.prfx-hourly-crosshair{stroke:rgba(47,111,235,.32);stroke-width:1;stroke-dasharray:3 3}',
     '.prfx-hourly-axis{stroke:var(--dsw-alias-border-l1,#e5e7eb);stroke-width:1}',
@@ -2327,11 +2623,6 @@
     '.prfx-hourly-dot-halo{fill:rgba(47,111,235,.18)}',
     '.prfx-hourly-dot{fill:var(--dsw-alias-brand-primary,#2f6feb);stroke:var(--dsw-alias-bg-base,#fff);stroke-width:2}',
     '.prfx-hourly-hit{fill:transparent;cursor:crosshair}',
-    '.prfx-tipwrap{position:relative;display:inline-flex;align-items:center}',
-    '.prfx-tooltip{position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:1200;display:none;flex-direction:column;gap:2px;min-width:190px;max-width:260px;padding:7px 10px;border-radius:8px;background:var(--dsw-alias-bg-overlay,#fff);color:var(--dsw-alias-label-primary,#1f2329);border:1px solid var(--dsw-alias-border-l2,#d0d7de);box-shadow:0 8px 24px rgba(15,23,42,.18);font-size:12px;line-height:1.45;pointer-events:none;white-space:normal}',
-    '.prfx-tooltip strong{font-weight:600;color:var(--dsw-alias-label-primary,#1f2329)}',
-    '.prfx-tooltip span{color:var(--dsw-alias-label-secondary,#5c6573);font-size:11.5px}',
-    '.prfx-tipwrap:hover .prfx-tooltip,.prfx-tipwrap:focus-within .prfx-tooltip{display:flex}',
     '.prfx-dict{display:flex;flex-direction:column;gap:.18em;padding-right:1em;max-height:min(46vh,320px);overflow:auto}',
     '.prfx-dict-head{display:flex;align-items:baseline;gap:.45em;flex-wrap:wrap}',
     '.prfx-dict-word{font-size:1.08em;font-weight:600}',
@@ -2343,7 +2634,7 @@
     '.prfx-dict-domain{font-size:.85em;line-height:1.5;color:var(--dsw-alias-label-secondary,#5f6672);border-left:2px solid var(--dsw-alias-border-l2,#d0d7de);padding-left:.5em;margin-top:.2em}',
     // ---- annotation panel + items ----
     '.prfx-anno-panel{display:flex;flex-direction:column;gap:.5em;padding:.5em .6em;min-height:0;font-size:1em}',
-    '.prfx-anno-head{display:flex;align-items:center;gap:.4em;justify-content:space-between;flex-wrap:wrap}',
+    '.prfx-anno-head{display:flex;align-items:center;gap:.4em;justify-content:space-between;flex-wrap:wrap;position:sticky;top:0;z-index:1;padding:.35em 0;background:var(--dsw-alias-bg-layer-1)}',
     '.prfx-anno-group-title{font-size:.85em;font-weight:600;color:var(--dsw-alias-label-secondary,#5f6672);margin:.35em 0 .1em}',
     '.prfx-anno-item{border:1px solid var(--dsw-alias-border-l1,#e6e9ef);background:var(--dsw-alias-bg-layer-1,#fff);border-radius:8px;padding:.5em .6em;display:flex;flex-direction:column;gap:.3em;font-size:.93em}',
     '.prfx-anno-item:hover{border-color:var(--dsw-alias-border-l2,#d0d7de)}',
@@ -2376,7 +2667,6 @@
     '.prfx-anno-zh{font-family:var(--pr-sans,sans-serif);font-size:max(15px,calc(var(--pr-font-size,16px) - .5px));line-height:1.75;color:var(--dsw-alias-label-secondary,#475569);margin:0;white-space:pre-wrap;word-break:break-word;text-align:justify;text-justify:inter-ideograph;user-select:text}',
     '.prfx-anno-zh-empty{display:flex;align-items:center;justify-content:space-between;gap:.6em;font-size:.86em;color:var(--dsw-alias-label-secondary,#5f6672)}',
     '.prfx-anno-note-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;margin-bottom:.25em}',
-    '.prfx-tooltip-right{top:calc(100% + 6px);left:auto;right:0;transform:none}',
     '.prfx-anno-bilingual .pr-sent{border-radius:3px;padding:1px 0;box-decoration-break:clone;-webkit-box-decoration-break:clone;transition:background .1s ease}',
     '.prfx-anno-bilingual .pr-sent.pr-hl{background:var(--pr-hl-bg,rgba(64,110,255,.16))}',
     '.prfx-anno-bilingual .katex{font-size:1em}',
@@ -2458,10 +2748,14 @@
     '.prfx-ai-card{border:1px solid var(--dsw-alias-brand-primary,#2f6feb);border-radius:10px;background:var(--dsw-alias-bg-base,#fff);padding:.8em .95em;display:flex;flex-direction:column;gap:.55em}',
     '.prfx-ai-card-applied{border-color:var(--dsw-alias-state-success-primary,#1f883d)}',
     '.prfx-ai-card-declined{border-color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-ai-card-followup{border-color:var(--pr-review-followup,#8150d0)}',
     '.prfx-ai-card-head{display:flex;align-items:center;justify-content:space-between;gap:.5em;flex-wrap:wrap}',
     '.prfx-ai-card-title{display:inline-flex;align-items:center;gap:.45em;font-weight:600;font-size:.94em;color:var(--dsw-alias-label-primary,#1f2329)}',
     '.prfx-ai-reply{font-size:.95em;line-height:1.68;color:var(--dsw-alias-label-primary,#1f2329);white-space:pre-wrap;word-break:break-word;background:var(--dsw-alias-bg-layer-1,#f7f8fa);border-radius:8px;padding:.55em .75em;border-left:3px solid var(--dsw-alias-brand-primary,#2f6feb)}',
+    '.prfx-ai-reply .pr-math-display,.prfx-anno-panel-ai .pr-math-display{display:block;max-width:100%;margin:.3em 0;overflow-x:auto;white-space:normal}',
+    '.prfx-ai-reply .katex-display,.prfx-anno-panel-ai .katex-display{margin:.45em 0}',
     '.prfx-ai-card-declined .prfx-ai-reply{border-left-color:var(--dsw-alias-state-warn-primary,#b4690e)}',
+    '.prfx-ai-card-followup .prfx-ai-reply{border-left-color:var(--pr-review-followup,#8150d0)}',
     '.prfx-ai-card-applied .prfx-ai-reply{border-left-color:var(--dsw-alias-state-success-primary,#1f883d)}',
     '.prfx-patch-diff{font-family:var(--pr-mono,ui-monospace,Consolas,monospace);font-size:.86em;line-height:1.65;white-space:pre-wrap;word-break:break-word;background:var(--dsw-alias-bg-layer-1,#f7f8fa);border:1px solid var(--dsw-alias-border-l1,#e5e7eb);border-radius:8px;padding:.6em .8em;max-height:24vh;overflow-y:auto}',
     '.prfx-patch-del{background:var(--pr-diff-del-bg,rgba(220,53,69,.11));color:var(--pr-diff-del-color,#b42318);text-decoration:line-through;border-radius:3px;padding:0 2px}',
@@ -2498,6 +2792,9 @@
     // ---- flash highlight ----
     '.prfx-flash{animation:prfx-flash 1.6s ease}',
     '@keyframes prfx-flash{0%,100%{box-shadow:none}25%{box-shadow:0 0 0 3px var(--dsw-alias-brand-primary,#3b6ef6) inset}}',
+    '.prfx-review-pulse{animation:prfx-review-pulse .72s ease-in-out .2s 2;box-decoration-break:clone;-webkit-box-decoration-break:clone}',
+    '@keyframes prfx-review-pulse{50%{box-shadow:0 0 0 2px var(--dsw-alias-brand-primary,#3b6ef6);background-color:color-mix(in srgb,var(--dsw-alias-brand-primary,#3b6ef6) 25%,transparent)}}',
+    '@media(prefers-reduced-motion:reduce){.prfx-review-pulse{animation:none;box-shadow:0 0 0 2px var(--dsw-alias-brand-primary,#3b6ef6)}}',
     // ---- settings / export bits ----
     '.prfx-kv{display:flex;align-items:baseline;gap:.5em;font-size:.93em;line-height:1.6;flex-wrap:wrap}',
     '.prfx-kv b{font-weight:600}',
@@ -2506,10 +2803,6 @@
     '.prfx-err{color:var(--dsw-alias-state-error-primary,#d93026);font-size:.93em;line-height:1.5;white-space:pre-wrap;word-break:break-word}',
     '.prfx-ok{color:var(--dsw-alias-state-success-primary,#1a7f37);font-size:.93em}',
     '.prfx-small{font-size:.85em}',
-    '.prfx-settings-section{margin-top:.2em}',
-    // ---- ROUND3 A: settings font-size steppers ----
-    '.prfx-fontctl{display:flex;align-items:center;gap:.45em;flex-wrap:wrap}',
-    '.prfx-fontctl-value{min-width:4.2em;text-align:center;font-variant-numeric:tabular-nums;font-size:.95em}',
     // ---- ROUND4: VS Code Codex/Copilot-style chat panel (em under --pr-ui-font-size) ----
     '.prfx-chat{display:flex;flex-direction:column;flex:1 1 auto;height:100%;min-height:0;background:var(--dsw-alias-bg-layer-1,#fff);color:var(--dsw-alias-label-primary,#1f2329);font-size:1em;line-height:1.5}',
     '.prfx-chat-head{flex:none;display:flex;align-items:center;justify-content:space-between;gap:.5em;min-height:44px;padding:0 .7em 0 .9em;border-bottom:1px solid var(--dsw-alias-border-l1,#e6e9ef);position:sticky;top:0;z-index:2;background:var(--dsw-alias-bg-layer-1,#fff)}',
@@ -2581,7 +2874,6 @@
     '.prfx-chat-modelbtn:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7);color:var(--dsw-alias-label-primary,#1f2329)}',
     '.prfx-chat-modelname{max-width:11em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}',
     '.prfx-chat-modeltoggle{font-size:.95em;line-height:1;opacity:.85}',
-    '.prfx-chat-modelmenu{position:absolute;bottom:calc(100% + .4em);left:0;z-index:6;min-width:11em;max-height:16em;overflow-y:auto;background:var(--dsw-alias-bg-layer-1,#fff);border:1px solid var(--dsw-alias-border-l2,#d0d7de);border-radius:8px;box-shadow:0 8px 24px rgba(10,15,25,.18);padding:.25em;display:flex;flex-direction:column;gap:.1em}',
     '.prfx-chat-modelopt{border:none;background:transparent;text-align:left;font:inherit;font-size:.82em;color:var(--dsw-alias-label-primary,#1f2329);padding:.4em .55em;border-radius:6px;cursor:pointer;white-space:nowrap}',
     '.prfx-chat-modelopt:hover{background:var(--dsw-alias-bg-layer-2,#f2f4f7)}',
     '.prfx-chat-modelopt-active{background:var(--dsw-alias-bg-layer-2,#f2f4f7);font-weight:600}',

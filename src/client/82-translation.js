@@ -1,5 +1,5 @@
 /**
- * PaperRead feature — translation controller + toggle UI.
+ * PaperThink feature — translation controller + toggle UI.
  *
  * Registers PR.features.translation (order 20):
  *   toolbar(fctx)       翻译全文 / 翻译本节 / 取消 + 中英对照 / 逐句对照 / 划词翻译 toggles
@@ -364,7 +364,7 @@
       return;
     }
     job.fctx = fctx || job.fctx || null;
-    var units = jobUnitsForStore(job);
+    var units = { ...job.retainedUnits, ...jobUnitsForStore(job) };
     var errors = jobErrorsForStore(job);
     var snapshot = {
       jobId: job.jobId || null,
@@ -384,7 +384,10 @@
       job.localOnly = true;
       fx.emit('translation', { docHash: job.docHash, map: units, viaApp: false });
     }
-    if (job.docHash && !job.isEmpty) fx.cachePut(job.docHash, units);
+    if (job.docHash && !job.isEmpty) {
+      const confirmed = Object.fromEntries(Object.entries(units).filter(([id, result]) => !job.errorMap[id] && result?.zh));
+      fx.cachePut(job.docHash, confirmed);
+    }
     fx.emit('translation-job', snapshot);
   }
 
@@ -465,6 +468,7 @@
 
     var cached = fx.cacheGet(doc.hash) || {};
     var units = built.units;
+    const scopeIds = scopeKind === 'section' ? new Set(units.map(({ unitId }) => unitId)) : null;
     var job = {
       jobId: null,
       docHash: doc.hash || '',
@@ -472,6 +476,7 @@
       total: units.length,
       done: 0,
       units: {},
+      retainedUnits: scopeIds ? Object.fromEntries(Object.entries(cached).filter(([id]) => !scopeIds.has(id))) : null,
       errorMap: {},
       errors: [],
       state: 'running',
@@ -500,13 +505,21 @@
     tx.job = job;
     publish(fctx);
 
-    var request = { projectRoot: projectRoot, relPath: relPath, docHash: doc.hash || '', units: units, scopeLabel: job.scopeLabel };
+    const missing = units.filter((unit) => !job.units[unit.unitId]);
+    job.total = units.length;
+    job.cacheCount = job.done;
+    job.preloaded = job.done;
+    if (!missing.length) {
+      job.state = 'cached';
+      publish(fctx);
+      return true;
+    }
+    var request = { projectRoot: projectRoot, relPath: relPath, docHash: doc.hash || '', units: missing, scopeLabel: job.scopeLabel };
     PR.api.call('translateStart', request).then(
       function (data) {
         if (job.seq !== tx.seq) return;
         job.jobId = (data && data.jobId) || null;
-        job.cacheCount = Number(data && data.cached) || 0;
-        if (data && typeof data.total === 'number') job.total = data.total;
+        job.cacheCount = job.preloaded + (Number(data && data.cached) || 0);
         job.state = 'running';
         publish(fctx);
         if (!job.jobId) {
@@ -560,21 +573,13 @@
         }
         job.since = data && typeof data.since === 'number' ? data.since : (job.since || 0) + results.length;
         job.state = (data && data.state) || 'running';
-        if (job.partialRetry) {
-          job.done = Object.keys(job.units).length;
-        } else {
-          if (data && typeof data.done === 'number') job.done = data.done;
-          else job.done = Object.keys(job.units).length;
-          if (data && typeof data.total === 'number') job.total = data.total;
-        }
-        if (job.done > job.total) job.done = job.total;
+        job.done = Math.min(job.total, Object.keys(job.units).filter((id) => !job.errorMap[id]).length);
 
         if (job.state === 'running') {
           publish(currentFctx);
           schedulePoll(currentFctx, job);
           return;
         }
-        job.done = job.state === 'done' ? Math.max(job.done || 0, Object.keys(job.units).length) : job.done || 0;
         if (job.state === 'error' && !job.error) job.error = PR.tf('fx.translateFailed');
         publish(currentFctx);
         if (job.state === 'done') {
@@ -626,7 +631,7 @@
     var preservedUnits = {};
     if (prev && prev.units) {
       for (var k in prev.units) {
-        if (Object.prototype.hasOwnProperty.call(prev.units, k)) preservedUnits[k] = prev.units[k];
+        if (Object.prototype.hasOwnProperty.call(prev.units, k) && !failedSet[k]) preservedUnits[k] = prev.units[k];
       }
     }
     tx.seq += 1;
@@ -634,9 +639,10 @@
       jobId: null,
       docHash: doc.hash || '',
       scopeLabel: PR.tf('fx.translateRetryingFailed', { n: retryUnits.length }),
-      total: Math.max((prev && prev.total) || 0, built.count || 0, Object.keys(preservedUnits).length + retryUnits.length),
+      total: (prev && prev.total) || built.count || Object.keys(preservedUnits).length + retryUnits.length,
       done: Object.keys(preservedUnits).length,
       units: preservedUnits,
+      retainedUnits: prev?.retainedUnits,
       errorMap: {},
       errors: [],
       state: 'running',
@@ -707,6 +713,19 @@
   function handleDocumentLoaded(doc, bundle, fctx) {
     if (!doc || !doc.hash) return;
     var currentFctx = fctx || tx.job && tx.job.fctx || null;
+    var project = fx.project(currentFctx);
+    if (project && project.demo) {
+      stopJob({ cancel: true });
+      tx.lastDocHash = doc.hash;
+      tx.build = buildUnits(doc);
+      var example = {};
+      for (var unit of tx.build.units) {
+        var zh = project.demo.translations[unit.text];
+        if (typeof zh === 'string') example[unit.unitId] = zh;
+      }
+      applyCachedToJob(currentFctx, doc, example);
+      return;
+    }
     if (tx.lastDocHash === doc.hash) {
       // Same document reloaded (reload button / diff→read): the App resets
       // state.translation to null, so re-publish our snapshot + cache from the store.
@@ -728,20 +747,18 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* toolbar                                                             */
+  /* manual translation actions                                          */
   /* ------------------------------------------------------------------ */
 
-  function TranslationToolbar(props) {
+  function TranslationActions(props) {
     var fctx = props.fctx;
     fx.useSignal('translation-job');
-    var prefs = fx.usePrefs(fctx);
     var job = tx.job;
     var doc = fx.doc(fctx);
     var running = !!(job && job.state === 'running');
     var sectionId = fx.activeSectionId(fctx);
-    // diff mode owns the toolbar center with the version picker; translation controls
-    // stay out of the way (a running job is still visible in the strip below).
-    if (fx.mode(fctx) === 'diff') return null;
+    var comparing = fx.mode(fctx) === 'diff';
+    var startDisabled = !doc || running || comparing;
 
     var start = function (scope) {
       startJob(fctx, scope, {});
@@ -750,23 +767,26 @@
     return h(
       React.Fragment,
       null,
-      fx.ui.button(
+      h(PR.Button,
         {
-          size: 'sm',
-          icon: 'translate',
+          className: 'pr-settings-translate-card',
+          iconRight: 'translate',
           title: PR.tf('fx.translateFull'),
-          disabled: !doc || running,
+          hintDetail: comparing ? PR.tf('fx.translateReturnToReading') : undefined,
+          disabled: startDisabled,
           onClick: function () {
             start('all');
           },
         },
         PR.tf('fx.translateFull'),
       ),
-      fx.ui.button(
+      h(PR.Button,
         {
-          size: 'sm',
+          className: 'pr-settings-translate-card',
+          iconRight: 'file',
           title: sectionId ? PR.tf('fx.translateSection') : PR.tf('fx.noActiveSection'),
-          disabled: !doc || running || !sectionId,
+          hintDetail: comparing ? PR.tf('fx.translateReturnToReading') : undefined,
+          disabled: startDisabled || !sectionId,
           onClick: function () {
             start('section');
           },
@@ -778,6 +798,7 @@
             {
               size: 'sm',
               variant: 'danger',
+              className: 'pr-settings-translate-cancel',
               onClick: function () {
                 cancelJob(fctx);
               },
@@ -804,7 +825,7 @@
     var total = job.total || 0;
     var stateText;
     if (running) stateText = PR.tf('fx.translating');
-    else if (job.state === 'done') stateText = PR.tf('fx.translateDone');
+    else if (job.state === 'done') stateText = PR.tf(failures ? 'fx.translateIncomplete' : 'fx.translateDone');
     else if (job.state === 'cancelled') stateText = PR.tf('fx.translateCancelled');
     else if (job.state === 'error') stateText = PR.tf('fx.translateFailed');
     else if (job.state === 'cached') stateText = PR.tf('fx.translateDone');
@@ -824,7 +845,8 @@
               {
                 type: 'button',
                 className: 'prfx-badge prfx-badge-err prfx-badge-retry',
-                title: PR.tf('fx.translateRetryFailed', { n: failures }),
+                'data-pr-hint': PR.tf('fx.translateRetryFailed', { n: failures }),
+                'data-pr-hint-detail': [...new Set(Object.values(job.errorMap))].slice(0, 3).join('\n'),
                 disabled: running,
                 onClick: function () {
                   retryFailed(fctx);
@@ -856,7 +878,7 @@
               type: 'button',
               className: 'prfx-err prfx-err-retry',
               style: { fontSize: '.8em' },
-              title: PR.tf('fx.translateClickRetry'),
+              'data-pr-hint': PR.tf('fx.translateClickRetry'),
               onClick: function () {
                 retryFailed(fctx);
               },
@@ -900,6 +922,7 @@
   /* ------------------------------------------------------------------ */
 
   PR.translation = {
+    Actions: TranslationActions,
     start: function (fctx, scope) {
       return startJob(fctx || fx._latest, scope || 'all', {});
     },
@@ -927,10 +950,6 @@
   fx.registerFeature('translation', {
     id: 'translation',
     order: 20,
-    toolbar: function (fctx) {
-      if (fctx) fx._latest = fctx;
-      return fx.guard('translation.toolbar', h(TranslationToolbar, { fctx: fctx, key: 'prfx-trans-toolbar' }));
-    },
     sidebarTop: function (fctx) {
       if (fctx) fx._latest = fctx;
       return fx.guard('translation.strip', h(TranslationStrip, { fctx: fctx, key: 'prfx-trans-strip' }));

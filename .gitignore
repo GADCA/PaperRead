@@ -1,6 +1,7 @@
 # Local dev/test dependencies & temporary audit workspace
 node_modules/
 .tmp-audit/
+/dist/windows/
 
 # Environment variables & local secrets
 .env

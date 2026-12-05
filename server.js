@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * PaperRead standalone local web server.
+ * PaperThink standalone local web server.
  *
  * Usage:
  *   node server.js                        # listen on http://127.0.0.1:4318
@@ -12,7 +12,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFile } from 'node:child_process';
-import { createPaperReadHandler } from './lib/host/rpc.js';
+import { createPaperThinkHandler } from './lib/host/rpc.js';
 
 const DEFAULT_HOST = '127.0.0.1';
 const DEFAULT_PORT = 4318;
@@ -49,7 +49,7 @@ function parseArgs(argv) {
     } else if (arg === '--help' || arg === '-h') {
       console.log(
         [
-          'PaperRead — 独立本地 LaTeX 论文阅读器',
+          'PaperThink — 独立本地 LaTeX 论文阅读器',
           '',
           '用法:',
           '  node server.js [选项]',
@@ -118,9 +118,10 @@ function listenWithFallback(server, host, startPort, explicitPort) {
 export async function startServer(customOpts = {}) {
   const opts = { ...parseArgs([]), ...customOpts };
   let activeOrigin = '';
-  const handler = createPaperReadHandler({
+  const handler = createPaperThinkHandler({
     getOrigin: () => activeOrigin,
     initialProject: opts.project || '',
+    desktopSession: opts.desktopSession || '',
   });
 
   const server = http.createServer((req, res) => {
@@ -190,7 +191,7 @@ if (isMain) {
         const launchUrl = opts.project
           ? `${existing}/?project=${encodeURIComponent(opts.project)}`
           : existing;
-        console.log(`[PaperRead] 检测到本地服务已在运行，正在打开: ${launchUrl}`);
+        console.log(`[PaperThink] 检测到本地服务已在运行，正在打开: ${launchUrl}`);
         openBrowser(launchUrl);
         return;
       }
@@ -198,14 +199,14 @@ if (isMain) {
     const { url, port } = await startServer(opts);
     console.log('');
     console.log('======================================================');
-    console.log('  PaperRead 独立论文阅读器已启动');
+    console.log('  PaperThink 独立论文阅读器已启动');
     console.log(`  网页入口: ${url}`);
     console.log(`  监听端口: ${port} (按 Ctrl+C 停止服务)`);
     console.log('======================================================');
     console.log('');
     if (opts.open) openBrowser(url);
   })().catch((error) => {
-    console.error(`[PaperRead] 启动失败: ${error && error.message ? error.message : error}`);
+    console.error(`[PaperThink] 启动失败: ${error && error.message ? error.message : error}`);
     process.exit(1);
   });
 

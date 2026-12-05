@@ -1,5 +1,5 @@
 /*
- * PaperRead application store + actions + persistence.
+ * PaperThink application store + actions + persistence.
  *
  * A tiny external store (subscribe / getSnapshot / setState with shallow merge)
  * consumed through React.useSyncExternalStore. Persisted in localStorage:
@@ -28,19 +28,26 @@
     serif: true, /* serif reading font */
     /* round 2: layout / readability */
     readerFontSize: 16, /* px, 12–24 — unified EN+ZH reading size */
+    readerMarginLeft: 34,
+    readerMarginRight: 34,
     tocWidth: 300, /* px, 220–520 */
     rightWidth: 360, /* px, 240–560 — reserved for the feature right panel */
     focusMode: false, /* outline click narrows the reader to that section */
     hideDeleted: false, /* diff mode: accepted view (no deleted words/sentences) */
     /* round 3: two font tiers — uiFontSize drives toolbars/outline/panels/chat */
     uiFontSize: 14, /* px, 12–18 */
+    comfortPalette: 'ink',
+    comfortWarmth: 35,
   };
 
   const PREF_RANGES = {
     readerFontSize: [12, 24],
+    readerMarginLeft: [0, 480],
+    readerMarginRight: [0, 480],
     uiFontSize: [12, 18],
     tocWidth: [220, 520],
     rightWidth: [240, 560],
+    comfortWarmth: [0, 100],
   };
 
   function readJSON(key) {
@@ -61,6 +68,8 @@
   }
 
   PR.DEFAULT_PREFS = DEFAULT_PREFS;
+  PR.COMFORT_PALETTES = ['ink', 'pine', 'dusk'];
+  PR.comfortPalette = (value) => PR.COMFORT_PALETTES.includes(value) ? value : DEFAULT_PREFS.comfortPalette;
 
   PR.PREF_RANGES = PREF_RANGES;
 
@@ -203,31 +212,20 @@
   function normForAnchor(str) {
     return String(str || '')
       .replace(/\\(?:[cC]ite[a-zA-Z*]*|parencite|textcite|footcite|autocite|eqref|ref|autoref|cref|Cref|label)(?:\[[^\]]*\]){0,2}\{[^}]*\}/g, ' ')
+      .replace(/\\(?:begin|end)\{[^}]*\}(?:\[[^\]]*\])?/g, ' ')
       .replace(/\\(?:IEEEPARstart|PARstart|lettrine)\{([^{}]*)\}\{([^{}]*)\}/g, '$1$2')
       .replace(/\\(?:emph|textit|textbf|texttt|textrm|mathrm|text|underline)\{([^{}]*)\}/g, '$1')
       .replace(/\$\$[\s\S]*?\$\$/g, ' ')
       .replace(/\$[^$\n]*\$/g, ' ')
+      .replace(/\\\([\s\S]*?\\\)/g, ' ')
       .replace(/\\[A-Za-z]+\*?/g, ' ')
       .replace(/⟦[MRCI]\d+⟧/g, ' ')
       .replace(/\[[\d,\s–—-]+\]/g, ' ')
+      .replace(/\((?:[A-Za-z]\.)?\d+(?:\.\d+)*[a-z]?\)/g, ' ')
       .toLowerCase()
-      .replace(/[^a-z0-9\u4e00-\u9fff]+/g, ' ')
+      .replace(/[^\p{L}\p{N}]+/gu, ' ')
       .replace(/\s+/g, ' ')
       .trim();
-  }
-
-  function anchorWordList(norm) {
-    if (!norm) return [];
-    const parts = norm.split(' ');
-    const seen = Object.create(null);
-    const out = [];
-    for (let i = 0; i < parts.length; i++) {
-      const w = parts[i];
-      if (!w || seen[w]) continue;
-      seen[w] = true;
-      out.push(w);
-    }
-    return out;
   }
 
   function runsPlainForAnchor(runs) {
@@ -258,27 +256,32 @@
     const blocksById = Object.create(null);
     const allBlocks = [];
     const sentsBySid = Object.create(null);
-    const sentsByBlock = Object.create(null);
     const allSents = [];
+    const sentencesByFile = new Map();
 
-    function addSentence(blockId, sid, rawText, line, sectionPath) {
+    function addSentence(blockId, sid, rawText, file, line, sectionPath) {
       if (!sid) return;
       const normText = normForAnchor(rawText);
       const entry = {
         sid: sid,
         blockId: blockId,
+        file: file,
         line: Number(line) || 0,
         sectionPath: sectionPath.slice(),
         normText: normText,
-        words: anchorWordList(normText),
       };
       sentsBySid[sid] = entry;
-      if (!sentsByBlock[blockId]) sentsByBlock[blockId] = [];
-      sentsByBlock[blockId].push(entry);
       allSents.push(entry);
+      if (!sentencesByFile.has(file)) sentencesByFile.set(file, { entries: [], text: ' ' });
+      const group = sentencesByFile.get(file);
+      entry.start = group.text.length;
+      entry.end = entry.start + normText.length;
+      entry.fileIndex = group.entries.length;
+      group.entries.push(entry);
+      if (normText) group.text += normText + ' ';
     }
 
-    function collectGroupSentences(blockId, runs, sentences, sidFn, line, sectionPath, blockTexts) {
+    function collectGroupSentences(blockId, runs, sentences, sidFn, file, line, sectionPath, blockTexts) {
       const r = Array.isArray(runs) ? runs : [];
       const s = Array.isArray(sentences) ? sentences : [];
       if (s.length) {
@@ -290,24 +293,26 @@
           const sliceText = r.length ? runsPlainForAnchor(r.slice(r0, r1 + 1)) : '';
           const text = sliceText.trim() ? sliceText : String(sent.text || '');
           blockTexts.push(text);
-          addSentence(blockId, sidFn(sent), text, line, sectionPath);
+          addSentence(blockId, sidFn(sent), text, file, line, sectionPath);
         }
       } else if (r.length) {
         blockTexts.push(runsPlainForAnchor(r));
       }
     }
 
-    function walkBlocks(blocks, sectionPath) {
-      if (!Array.isArray(blocks)) return;
+    function walkBlocks(blocks, sectionPath, theoremId = '') {
+      if (!Array.isArray(blocks)) return '';
+      const collection = [];
       for (let i = 0; i < blocks.length; i++) {
         const b = blocks[i];
         if (!b || typeof b !== 'object') continue;
         const bid = b.id ? String(b.id) : '';
+        const file = String(b.file || doc.relPath || '').replace(/\\/g, '/');
         const line = Number(b.line) || 0;
         const blockTexts = [];
 
         if (b.t === 'theorem' && Array.isArray(b.blocks)) {
-          walkBlocks(b.blocks, sectionPath);
+          blockTexts.push(walkBlocks(b.blocks, sectionPath, bid || theoremId));
         }
         if (bid) {
           if (b.t === 'list' && Array.isArray(b.items)) {
@@ -321,10 +326,11 @@
                 function (sent) {
                   return bid + ':' + li + ':' + sent.i;
                 },
-                line,
+                file, line,
                 sectionPath,
                 blockTexts,
               );
+              if (item.blocks?.length) blockTexts.push(walkBlocks(item.blocks, sectionPath, theoremId));
             }
           } else if (b.t === 'algorithm' && Array.isArray(b.steps)) {
             for (let si = 0; si < b.steps.length; si++) {
@@ -337,7 +343,7 @@
                 function (sent) {
                   return bid + ':' + si + ':' + sent.i;
                 },
-                line,
+                file, line,
                 sectionPath,
                 blockTexts,
               );
@@ -350,7 +356,7 @@
               function (sent) {
                 return bid + ':cap:' + sent.i;
               },
-              line,
+              file, line,
               sectionPath,
               blockTexts,
             );
@@ -362,7 +368,7 @@
               function (sent) {
                 return bid + ':' + sent.i;
               },
-              line,
+              file, line,
               sectionPath,
               blockTexts,
             );
@@ -371,15 +377,20 @@
           const normText = normForAnchor(fullText);
           const bEntry = {
             id: bid,
+            type: b.t,
+            theoremId,
+            file: file,
             line: line,
             sectionPath: sectionPath.slice(),
             normText: normText,
-            words: anchorWordList(normText),
+            legacyText: PR.fx.model.blockPlainText(b).replace(/\s+/g, ' ').trim(),
           };
           blocksById[bid] = bEntry;
           allBlocks.push(bEntry);
+          collection.push(normText || normForAnchor(bEntry.legacyText));
         }
       }
+      return collection.join(' ');
     }
 
     function walkSections(sections, parentPath) {
@@ -407,191 +418,141 @@
       blocksById: blocksById,
       allBlocks: allBlocks,
       sentsBySid: sentsBySid,
-      sentsByBlock: sentsByBlock,
       allSents: allSents,
+      sentencesByFile: sentencesByFile,
     };
     _anchorCacheDoc = doc;
     _anchorCacheIndex = index;
     return index;
   }
 
-  function anchorSimilarity(candNorm, candWords, targetNorm, targetWords) {
-    if (!candNorm || !targetNorm) return 0;
-    if (candNorm === targetNorm) return 1;
-    const minLen = Math.min(candNorm.length, targetNorm.length);
-    const maxLen = Math.max(candNorm.length, targetNorm.length);
-    if (minLen >= 18 && (targetNorm.indexOf(candNorm) >= 0 || candNorm.indexOf(targetNorm) >= 0)) {
-      return 0.85 + 0.14 * (minLen / Math.max(1, maxLen));
-    }
-    if (!candWords.length || !targetWords.length) return 0;
-    const targetSet = Object.create(null);
-    for (let i = 0; i < targetWords.length; i++) targetSet[targetWords[i]] = true;
-    let common = 0;
-    for (let j = 0; j < candWords.length; j++) {
-      if (targetSet[candWords[j]]) common += 1;
-    }
-    if (!common) return 0;
-    const dice = (2 * common) / (candWords.length + targetWords.length);
-    const containment = common / Math.max(1, Math.min(candWords.length, targetWords.length));
-    return 0.62 * dice + 0.38 * containment;
+  function inFile(entry, file) {
+    return !file || entry.file === file;
   }
 
-  function lineProximityBonus(candidateLine, origLine) {
-    const a = Number(candidateLine) || 0;
-    const b = Number(origLine) || 0;
-    if (!a || !b) return 0;
-    const dist = Math.abs(a - b);
-    if (dist === 0) return 0.03;
-    if (dist <= 30) return 0.025 * (1 - dist / 30);
-    if (dist <= 150) return 0.01 * (1 - dist / 150);
-    return 0;
+  function sameSection(left, right) {
+    const title = (part) => normForAnchor(String(part).replace(/^\s*(?:\d+(?:\.\d+)*\.?\s+)+/, ''));
+    return Array.isArray(right) && right.length && left.map(title).join('/') === right.map(title).join('/');
   }
 
-  function candidateTextsForAnnotation(ann) {
-    const rawList = [];
-    if (ann.status === 'applied') {
-      if (ann.approval && ann.approval.appliedProposed) rawList.push(ann.approval.appliedProposed);
-      if (ann.aiResponse && ann.aiResponse.proposedLatex) rawList.push(ann.aiResponse.proposedLatex);
-      if (ann.quote) rawList.push(ann.quote);
-    } else {
-      if (ann.quote) rawList.push(ann.quote);
-      if (ann.aiResponse && ann.aiResponse.originalLatex) rawList.push(ann.aiResponse.originalLatex);
-      if (Array.isArray(ann.aiHistory) && ann.aiHistory.length) {
-        const lastHist = ann.aiHistory[ann.aiHistory.length - 1];
-        if (lastHist && lastHist.originalLatex) rawList.push(lastHist.originalLatex);
+  function neighborText(index, entry, delta) {
+    return (index.sentencesByFile.get(entry.file)?.entries[entry.fileIndex + delta]?.normText || '').slice(0, 1500).trimEnd();
+  }
+
+  function uniqueAnchor(matches, annotation, index) {
+    if (matches.length <= 1) return matches[0] || null;
+    const context = annotation.sourceAnchor;
+    if (context) {
+      const contextual = matches.filter(function (match) {
+        if (!match[0].sid) return false;
+        return (context.before || context.after) &&
+          (!context.before || context.before === neighborText(index, match[0], -1)) &&
+          (!context.after || context.after === neighborText(index, match[match.length - 1], 1));
+      });
+      if (contextual.length === 1) return contextual[0];
+      if (contextual.length > 1) matches = contextual;
+    }
+    const inSection = matches.filter((match) => sameSection(match[0].sectionPath, annotation.sectionPath));
+    return inSection.length === 1 ? inSection[0] : null;
+  }
+
+  function findAppliedSpan(index, file, text, annotation) {
+    if (!text) return null;
+    const needle = ' ' + text + ' ';
+    const matches = [];
+    for (const [path, group] of index.sentencesByFile) {
+      if (!inFile({ file: path }, file)) continue;
+      let from = 0;
+      while ((from = group.text.indexOf(needle, from)) >= 0) {
+        const start = from + 1;
+        const end = start + text.length;
+        const entries = group.entries.filter((entry) => entry.start < end && entry.end > start);
+        if (entries.length) matches.push(entries);
+        from += 1;
       }
-      if (!ann.sentenceId && ann.latexSnippet) rawList.push(ann.latexSnippet);
     }
-    const seen = Object.create(null);
-    const out = [];
-    for (let i = 0; i < rawList.length; i++) {
-      const norm = normForAnchor(rawList[i]);
-      if (norm.length < 10 || seen[norm]) continue;
-      seen[norm] = true;
-      out.push({ norm: norm, words: anchorWordList(norm) });
-    }
-    return out;
+    return uniqueAnchor(matches, annotation, index);
   }
 
-  function bestCandidateScore(candidates, targetNorm, targetWords) {
-    let best = 0;
-    for (let i = 0; i < candidates.length; i++) {
-      const s = anchorSimilarity(candidates[i].norm, candidates[i].words, targetNorm, targetWords);
-      if (s > best) best = s;
-    }
-    return best;
+  function hasText(target, quote) {
+    return target === quote || (quote.length >= 28 && (' ' + target + ' ').includes(' ' + quote + ' '));
   }
 
-  /**
-   * Re-anchor annotations against the current parsed `doc` by content whenever
-   * paragraph/sentence insertions or splits have shifted positional blockIds/sentenceIds.
-   */
+  PR.annotationSourceAnchor = function (doc, sid) {
+    const index = indexDocForAnchoring(doc);
+    const entry = index && index.sentsBySid[sid];
+    if (!entry) return undefined;
+    return { before: neighborText(index, entry, -1), after: neighborText(index, entry, 1) };
+  };
+
+  PR.annotationSentenceIds = function (annotation) {
+    if (!annotation || annotation.anchorState === 'unresolved' || annotation.status === 'rejected') return [];
+    return annotation.anchorSentenceIds || (annotation.sentenceId ? [annotation.sentenceId] : []);
+  };
+
+  function findAnnotationAnchor(index, annotation) {
+    const applied = annotation.status === 'applied';
+    const approval = annotation.approval || {};
+    const reply = annotation.aiResponse || {};
+    const file = String(applied && approval.appliedFile || annotation.file || '').replace(/\\/g, '/');
+    const theoremScope = !annotation.sentenceId && (
+      /^(?:thm|pf)\d+$/.test(annotation.blockId) || index.blocksById[annotation.blockId]?.type === 'theorem'
+    );
+    const text = normForAnchor(applied ? approval.appliedProposed || reply.proposedLatex : annotation.quote);
+    if (applied && text) {
+      const span = findAppliedSpan(index, file, text, annotation);
+      if (theoremScope && span) {
+        const parent = index.blocksById[span[0].blockId]?.theoremId;
+        if (parent && span.every(entry => index.blocksById[entry.blockId]?.theoremId === parent)) {
+          return [index.blocksById[parent]];
+        }
+      } else if (!theoremScope && (span || annotation.sentenceId)) {
+        return span;
+      }
+    }
+
+    if (annotation.sentenceId) {
+      // Positions are ephemeral. Only the active quote (or the current reply's
+      // source as a legacy fallback) can prove identity.
+      const sentence = applied ? '' : text || normForAnchor(reply.originalLatex);
+      if (!sentence) return null;
+      const matches = index.allSents.filter((item) => inFile(item, file) && item.normText === sentence);
+      return uniqueAnchor(matches.map((item) => [item]), annotation, index);
+    }
+
+    const quote = text || (!applied ? normForAnchor(annotation.latexSnippet) : '');
+    const literal = String(applied ? approval.appliedProposed || reply.proposedLatex || '' : annotation.quote || '').replace(/\s+/g, ' ').trim();
+    if (!quote && !literal) return null;
+    const matches = index.allBlocks.filter((item) => inFile(item, file) && (item.type === 'theorem') === theoremScope &&
+      (quote && (hasText(item.normText, quote) || hasText(normForAnchor(item.legacyText), quote)) ||
+        literal && item.legacyText === literal));
+    const exact = matches.filter((item) => quote && item.normText === quote || literal && item.legacyText === literal);
+    return uniqueAnchor((exact.length ? exact : matches).map((item) => [item]), annotation, index);
+  }
+
   PR.reanchorAnnotations = function (doc, annotations) {
     if (!Array.isArray(annotations) || !annotations.length || !doc) return Array.isArray(annotations) ? annotations : [];
     const index = indexDocForAnchoring(doc);
-    if (!index || (!index.allBlocks.length && !index.allSents.length)) return annotations;
-
-    let anyChanged = false;
-    const mapped = annotations.map(function (ann) {
-      if (!ann || typeof ann !== 'object') return ann;
-      const candidates = candidateTextsForAnnotation(ann);
-      if (!candidates.length) return ann;
-
-      if (ann.sentenceId) {
-        const curSent = index.sentsBySid[ann.sentenceId] || null;
-        const curScore = curSent ? bestCandidateScore(candidates, curSent.normText, curSent.words) : 0;
-        if (curSent && curScore >= 0.72) return ann;
-
-        let bestSent = null;
-        let bestRaw = 0;
-        let bestRank = 0;
-        for (let i = 0; i < index.allSents.length; i++) {
-          const s = index.allSents[i];
-          const raw = bestCandidateScore(candidates, s.normText, s.words);
-          if (raw < 0.42) continue;
-          const rank = raw + lineProximityBonus(s.line, ann.line);
-          if (rank > bestRank) {
-            bestRank = rank;
-            bestRaw = raw;
-            bestSent = s;
-          }
-        }
-        // If an applied edit split/expanded 1 sentence across a paragraph, match the owning block first
-        if (!bestSent || bestRaw < 0.72) {
-          let bestBlk = null;
-          let bestBlkScore = 0;
-          for (let b = 0; b < index.allBlocks.length; b++) {
-            const blk = index.allBlocks[b];
-            const bs = bestCandidateScore(candidates, blk.normText, blk.words);
-            if (bs > bestBlkScore) {
-              bestBlkScore = bs;
-              bestBlk = blk;
-            }
-          }
-          if (bestBlk && bestBlkScore >= 0.72 && index.sentsByBlock[bestBlk.id] && index.sentsByBlock[bestBlk.id].length) {
-            const blkSents = index.sentsByBlock[bestBlk.id];
-            let localBest = blkSents[0];
-            let localScore = -1;
-            for (let k = 0; k < blkSents.length; k++) {
-              const sc = bestCandidateScore(candidates, blkSents[k].normText, blkSents[k].words);
-              if (sc > localScore) {
-                localScore = sc;
-                localBest = blkSents[k];
-              }
-            }
-            if (localScore >= 0.35 && (!bestSent || bestBlkScore > bestRaw)) {
-              bestSent = localBest;
-              bestRaw = Math.max(localScore, bestBlkScore * 0.85);
-            }
-          }
-        }
-
-        if (bestSent && bestRaw >= 0.45 && bestRaw > curScore + 0.12) {
-          if (bestSent.sid !== ann.sentenceId || bestSent.blockId !== ann.blockId) {
-            anyChanged = true;
-            return Object.assign({}, ann, {
-              blockId: bestSent.blockId,
-              sentenceId: bestSent.sid,
-              line: bestSent.line || ann.line,
-              sectionPath: bestSent.sectionPath.length ? bestSent.sectionPath : ann.sectionPath,
-            });
-          }
-        }
-        return ann;
-      }
-
-      // Paragraph-level annotation
-      const curBlk = index.blocksById[ann.blockId] || null;
-      const curBlkScore = curBlk ? bestCandidateScore(candidates, curBlk.normText, curBlk.words) : 0;
-      if (curBlk && curBlkScore >= 0.72) return ann;
-
-      let bestBlock = null;
-      let bestBlockRaw = 0;
-      let bestBlockRank = 0;
-      for (let bi = 0; bi < index.allBlocks.length; bi++) {
-        const blk = index.allBlocks[bi];
-        const raw = bestCandidateScore(candidates, blk.normText, blk.words);
-        if (raw < 0.42) continue;
-        const rank = raw + lineProximityBonus(blk.line, ann.line);
-        if (rank > bestBlockRank) {
-          bestBlockRank = rank;
-          bestBlockRaw = raw;
-          bestBlock = blk;
-        }
-      }
-      if (bestBlock && bestBlockRaw >= 0.45 && bestBlockRaw > curBlkScore + 0.12 && bestBlock.id !== ann.blockId) {
-        anyChanged = true;
-        return Object.assign({}, ann, {
-          blockId: bestBlock.id,
-          line: bestBlock.line || ann.line,
-          sectionPath: bestBlock.sectionPath.length ? bestBlock.sectionPath : ann.sectionPath,
-        });
-      }
-      return ann;
+    return annotations.map(function (annotation) {
+      if (!annotation || typeof annotation !== 'object') return annotation;
+      const match = findAnnotationAnchor(index, annotation);
+      if (!match) return { ...annotation, anchorState: 'unresolved', anchorSentenceIds: [], anchorBlockIds: [] };
+      const first = match[0];
+      const sentenceMode = !!(first.sid && annotation.sentenceId);
+      return {
+        ...annotation,
+        anchorState: 'resolved',
+        blockId: first.blockId || first.id,
+        sentenceId: sentenceMode ? first.sid : annotation.sentenceId,
+        anchorSentenceIds: sentenceMode ? match.map((entry) => entry.sid) : [],
+        anchorBlockIds: [...new Set(match.map((entry) => entry.blockId || entry.id))],
+        file: first.file || annotation.file,
+        line: first.line || annotation.line,
+        sectionPath: first.sectionPath.length ? first.sectionPath : annotation.sectionPath,
+      };
     });
-
-    return anyChanged ? mapped : annotations;
   };
+
 
   /* ------------------------------------------------------------- tiny store -- */
 
@@ -646,6 +607,7 @@
       project: null, /* ProjectInfo from openProject */
       doc: null, /* Doc from loadDocument (possibly diff-augmented) */
       annotations: [], /* Annotation[] */
+      annotationRecords: null,
       warnings: [], /* host project warnings */
       mode: 'read', /* 'read' | 'diff' */
       prefs: PR.loadPrefs(),
@@ -843,16 +805,15 @@
     function setDoc(doc) {
       const state = get();
       const patch = { doc: doc };
-      if (doc && Array.isArray(state.annotations) && state.annotations.length) {
-        patch.annotations = PR.reanchorAnnotations(doc, state.annotations);
-      }
+      const records = state.annotationRecords || state.annotations;
+      if (doc && Array.isArray(records)) patch.annotations = PR.reanchorAnnotations(doc, records);
       set(patch);
     }
 
     function setAnnotations(list) {
       const next = Array.isArray(list) ? list : [];
       const doc = get().doc;
-      set({ annotations: doc && next.length ? PR.reanchorAnnotations(doc, next) : next });
+      set({ annotationRecords: next, annotations: doc && next.length ? PR.reanchorAnnotations(doc, next) : next });
     }
 
     function setTranslation(translation) {
@@ -870,7 +831,7 @@
     /**
      * Round 3 persistent selection — the single data source for the reader
      * highlight (60-docview `pr-selected`) and the chat context chip (85-chat).
-     * Shape: { blockId, sectionId, sentenceKeys:[data-sid], text, quote,
+     * Shape: { blockId, sectionId, scope?, sentenceKeys:[string], text, quote,
      * sectionPath:[], line } | null. It is NOT cleared by clicks, scrolling or
      * focus changes; only by a new selection, clearSelection(), Esc, or a
      * document/mode switch (handled in loadDocumentBundle/setMode).
@@ -899,6 +860,7 @@
       const normalized = {
         blockId: blockId,
         sectionId: selection.sectionId ? String(selection.sectionId) : '',
+        ...(selection.scope ? { scope: String(selection.scope) } : {}),
         sentenceKeys: sentenceKeys,
         text: text,
         quote: selection.quote === null || selection.quote === undefined ? text : String(selection.quote),
@@ -970,21 +932,27 @@
 
     /* ----- project/document loading ---------------------------------------- */
 
+    let projectNavigation = 0;
+
     function loadDocumentBundle(project, relPath, options) {
       const opts = options || {};
+      const isCurrent = () => get().project?.root === project.root &&
+        (opts.navigation === undefined || opts.navigation === projectNavigation);
       set({
         loading: { kind: opts.reload ? 'reload' : 'document', label: PR.t(opts.reload ? 'loading.reload' : 'loading.document') },
         error: null,
       });
       return PR.api
         .call('loadDocument', { projectRoot: project.root, relPath: relPath }, { timeout: 180000 })
-        .then(function (bundle) {
+        .then(async function (bundle) {
+          if (!isCurrent()) return { ok: false, cancelled: true };
           const doc = (bundle && bundle.doc) || null;
           const rawAnnotations = (bundle && bundle.annotations) || [];
           const annotations = doc && rawAnnotations.length ? PR.reanchorAnnotations(doc, rawAnnotations) : rawAnnotations;
-          set({
+          const documentState = {
             doc: doc,
             annotations: annotations,
+            annotationRecords: rawAnnotations,
             loading: null,
             error: null,
             translation: null,
@@ -992,7 +960,11 @@
             selection: null,
             activeSection: '',
             mode: 'read',
-          });
+          };
+          const commit = () => { if (isCurrent()) set(documentState); };
+          if (opts.fromHome && doc) await PR.motion.changeScreen('project', commit);
+          else commit();
+          if (!isCurrent()) return { ok: false, cancelled: true };
           PR.runHook('onDocumentLoaded', PR.getFctx(), [doc, bundle]);
           const after = get();
           PR.reportClient('doc-rendered', 'paperread-doc', {
@@ -1008,6 +980,7 @@
           return { ok: true, doc: doc, annotations: annotations };
         })
         .catch(function (error) {
+          if (!isCurrent()) return { ok: false, cancelled: true };
           const message = PR.api.errText(error);
           set({ loading: null, error: { message: message, code: error && error.code, detail: error && error.detail } });
           PR.reportClient('error', 'load-document', { message: message, code: error && error.code });
@@ -1029,26 +1002,33 @@
         set({ error: error });
         return Promise.resolve({ ok: false, error: error });
       }
+      return loadProject('openProject', { path: dir }, options);
+    }
+
+    function loadProject(method, params, options) {
+      const fromHome = !get().project;
+      const navigation = ++projectNavigation;
       set({ loading: { kind: 'project', label: PR.t('loading.project') }, error: null });
       return PR.api
-        .call('openProject', { path: dir }, { timeout: 60000 })
+        .call(method, params, { timeout: 60000 })
         .then(function (info) {
+          if (navigation !== projectNavigation) return { ok: false, cancelled: true };
           PR.runHook('onProjectOpen', PR.getFctx(), [info]);
           if (!info || !info.root) {
             throw Object.assign(new Error(PR.t('error.openProject')), { code: 'BAD_PROJECT' });
           }
           const rel = info.mainRelPath || (info.texFiles && info.texFiles.length ? info.texFiles[0].rel : '');
-          PR.setLastProject(info.root);
+          if (!info.demo) PR.setLastProject(info.root);
           set({
             project: info,
             warnings: (info.warnings || []).slice(),
-            lastProject: info.root,
+            lastProject: PR.getLastProject(),
             recentProjects: PR.getRecentProjects(),
           });
           try {
             if (typeof document !== 'undefined') {
-              const titleName = PR.util.baseName(info.root) || info.root;
-              document.title = titleName + ' · PaperRead';
+              const titleName = info.demo ? PR.t('tour.sample') : PR.util.baseName(info.root) || info.root;
+              document.title = titleName + ' · ' + PR.t('app.name');
             }
           } catch (error) {
             /* ignore */
@@ -1059,9 +1039,10 @@
             PR.reportClient('error', 'no-tex', { root: info.root });
             return { ok: false, project: info, error: error };
           }
-          return loadDocumentBundle(info, rel, options || {});
+          return loadDocumentBundle(info, rel, { ...options, fromHome, navigation });
         })
         .catch(function (error) {
+          if (navigation !== projectNavigation) return { ok: false, cancelled: true };
           const message = PR.api.errText(error);
           set({ loading: null, error: { message: message, code: error && error.code } });
           PR.reportClient('error', 'open-project', { message: message, code: error && error.code });
@@ -1137,7 +1118,7 @@
         .call('listAnnotations', { projectRoot: state.project.root, relPath: state.doc.relPath })
         .then(function (result) {
           const list = (result && result.annotations) || [];
-          set({ annotations: list });
+          setAnnotations(list);
           PR.runHook('onAnnotationsChanged', PR.getFctx(), [list]);
           return list;
         })
@@ -1191,21 +1172,28 @@
 
     /** Return to the Landing home page (to view stats or switch projects). */
     function goHome() {
-      set({
-        project: null,
-        doc: null,
-        diff: null,
-        translation: null,
-        annotations: null,
-        selection: null,
-        loading: null,
-        error: null,
-        warnings: [],
-        activeSectionId: null,
-        focusMode: false,
-        focusSectionId: null,
-        mode: 'read',
-      });
+      const navigation = ++projectNavigation;
+      const commit = function () {
+        if (navigation !== projectNavigation) return;
+        if (typeof document !== 'undefined') document.title = PR.t('app.name');
+        set({
+          project: null,
+          doc: null,
+          diff: null,
+          translation: null,
+          annotations: null,
+          annotationRecords: null,
+          selection: null,
+          loading: null,
+          error: null,
+          warnings: [],
+          activeSectionId: null,
+          focusMode: false,
+          focusSectionId: null,
+          mode: 'read',
+        });
+      };
+      return PR.motion.changeScreen('home', commit);
     }
 
     return {
@@ -1246,6 +1234,9 @@
       removeRecentProject: removeRecentProject,
       loadPath: loadPath,
       openPath: loadPath,
+      openDemoProject: function () {
+        return loadProject('createDemoProject', {});
+      },
       loadTexFile: loadTexFile,
       reload: reload,
       refreshAnnotations: refreshAnnotations,

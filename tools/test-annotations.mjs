@@ -9,13 +9,18 @@
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 process.env.PAPERREAD_DISABLE_STATS = '1';
 import {
   annotationsStorePath,
+  applyAnnotationPatch,
   deleteAnnotation,
   exportAnnotations,
+  finalizeAnnotations,
   listAnnotations,
+  rejectAnnotationProposal,
+  revertAnnotationPatch,
   saveAnnotation,
 } from '../lib/host/annotations.js';
 
@@ -65,6 +70,175 @@ function annotation(overrides = {}) {
 async function readStoreFile() {
   const text = await fs.readFile(annotationsStorePath(ROOT), 'utf8');
   return JSON.parse(text);
+}
+
+async function testStaleReviewRecovery() {
+  const relPath = 'stale-review.tex';
+  const params = { projectRoot: ROOT, relPath };
+  const sourcePath = path.join(ROOT, relPath);
+  const before = 'The error decays exponentially, with a uniform rate.';
+  const current = before.replace(', with', ' with');
+  const proposed = 'The error decays at a uniform exponential rate.';
+  const source = 'The nominal controller is fixed. ' + current + '\n';
+  await fs.writeFile(sourcePath, source);
+  const draft = annotation({ file: relPath, line: 1, sentenceId: 'p1:1', quote: before });
+  const { annotation: { id } } = await saveAnnotation({ ...params, annotation: draft });
+  const proposal = { decision: 'modified', reply: 'Clarified the rate.', originalLatex: before, proposedLatex: proposed };
+  async function recordReply(aiResponse) {
+    const store = await readStoreFile();
+    Object.assign(store.docs[relPath][0], { status: 'replied', aiResponse });
+    await fs.writeFile(annotationsStorePath(ROOT), JSON.stringify(store), 'utf8');
+    return (await listAnnotations(params)).annotations[0];
+  }
+
+  const stale = await recordReply(proposal);
+  equal('review detects an outdated source before approval', stale.patchIssue, 'PATCH_NOT_FOUND');
+  await rejectsCode('stale approval is blocked', applyAnnotationPatch({ ...params, id, proposalVersion: stale.proposalVersion }), 'PATCH_NOT_FOUND');
+  const { annotation: recovered } = await saveAnnotation({
+    ...params, retryProposal: stale.proposalVersion, annotation: { ...draft, id, quote: current },
+  });
+  equal('retry keeps the same note ID', recovered.id, id);
+  equal('retry takes the current source quote', recovered.quote, current);
+  equal('retry queues the unchanged author feedback for AI', recovered.status, 'open');
+  equal('retry preserves the previous reply', recovered.aiHistory.at(-1).originalLatex, before);
+  equal('retry and failed approval preserve TeX byte for byte', await fs.readFile(sourcePath, 'utf8'), source);
+
+  const fresh = await recordReply({ ...proposal, originalLatex: current });
+  equal('refreshed review is available for approval', fresh.patchIssue, undefined);
+  await rejectsCode('a stale version cannot approve its replacement', applyAnnotationPatch({
+    ...params, id, proposalVersion: stale.proposalVersion,
+  }), 'REVIEW_CHANGED');
+  const staleAgain = await recordReply(proposal);
+  const { annotation: closed } = await rejectAnnotationProposal({ ...params, id, keepCurrentVersion: staleAgain.proposalVersion });
+  equal('keeping current text closes the review', closed.status, 'rejected');
+  equal('keeping current text preserves the review reply', closed.aiResponse.proposedLatex, proposed);
+  equal('keeping current text preserves TeX byte for byte', await fs.readFile(sourcePath, 'utf8'), source);
+}
+
+async function testCancelledRevision() {
+  const relPath = 'cancel-revision.tex';
+  const original = 'The model is stable under bounded disturbances.';
+  const proposal = {
+    decision: 'modified',
+    reply: 'Clarified the disturbance assumption.',
+    originalLatex: original,
+    proposedLatex: 'The model remains stable for all bounded disturbances.',
+    proposedZh: '对于有界扰动，该模型保持稳定。',
+    repliedAt: '2026-01-02T01:00:00Z',
+  };
+  const older = { ...proposal, proposedLatex: 'The system is stable for bounded disturbances.' };
+  const draft = annotation({
+    sentenceId: 'p1-s1',
+    line: 1,
+    quote: original,
+    sourceAnchor: { after: 'The next sentence stays as written.' },
+    suggestion: '',
+  });
+  const sourcePath = path.join(ROOT, relPath);
+  const source = original + ' The next sentence stays as written.\n';
+  await fs.writeFile(sourcePath, source);
+  const params = { projectRoot: ROOT, relPath };
+  const created = await saveAnnotation({ ...params, annotation: draft });
+  const id = created.annotation.id;
+  const saveNote = (note) => saveAnnotation({ ...params, annotation: { ...draft, id, note } });
+  const read = async () => (await listAnnotations(params)).annotations.find((item) => item.id === id);
+  const inbox = await readStoreFile();
+  Object.assign(inbox.docs[relPath][0], {
+    status: 'replied',
+    aiResponse: proposal,
+    revisionRound: 2,
+    aiHistory: [{ ...older, round: 1, userNote: '请澄清扰动条件。' }],
+  });
+  await fs.writeFile(annotationsStorePath(ROOT), JSON.stringify(inbox));
+
+  equal('clearing a replied note keeps its current proposal', (await saveNote('')).annotation.aiResponse?.proposedLatex, proposal.proposedLatex);
+  const pending = (await saveNote('请再说明这里的稳定性。')).annotation;
+  equal('new feedback requests another revision', pending.status, 'open');
+  equal('pending revision archives the current AI proposal', pending.aiHistory.at(-1).proposedLatex, proposal.proposedLatex);
+  equal('pending revision cannot be merged before cancellation', pending.aiResponse, undefined);
+
+  const restored = await saveNote(' \t ');
+  equal('clearing pending feedback explicitly cancels the revision', restored.revisionCancelled, true);
+  const reopened = await read();
+  equal('restored status persists as awaiting user review', reopened.status, 'replied');
+  equal('restored round number persists', reopened.revisionRound, 2);
+  equal('only the pending request is cleared', reopened.needsRevision, undefined);
+  check('restored reply preserves the latest complete proposal', isDeepStrictEqual(reopened.aiResponse, proposal));
+  equal('earlier rounds are retained', reopened.aiHistory[0].proposedLatex, older.proposedLatex);
+  equal('active round is not duplicated in history', reopened.aiHistory.length, 1);
+  equal('canceling a revision does not edit the paper', await fs.readFile(sourcePath, 'utf8'), source);
+
+  const again = await saveNote('请重新考虑用语。');
+  equal('another revision can be started after restoring the proposal', again.annotation.revisionRound, 3);
+  const legacy = await readStoreFile();
+  legacy.docs[relPath][0].note = '';
+  await fs.writeFile(annotationsStorePath(ROOT), JSON.stringify(legacy));
+  equal('already-empty pending revisions can also be recovered', (await saveNote('')).revisionCancelled, true);
+
+  await applyAnnotationPatch({ ...params, id });
+  equal('restored proposal can be explicitly merged to the original sentence', await fs.readFile(sourcePath, 'utf8'), source.replace(original, proposal.proposedLatex));
+}
+
+async function testCoveredReviewAndRevert() {
+  const relPath = 'related-deletion.tex';
+  const params = { projectRoot: ROOT, relPath };
+  const sourcePath = path.join(ROOT, relPath);
+  const opening = 'The nominal controller is defined here.';
+  const deleted = String.raw`Substituting \eqref{eq:system} yields the dynamics $\dot{x} = f(x)$.`;
+  const quote = deleted.replace(String.raw`\eqref{eq:system}`, '(2)');
+  const revised = 'The nominal controller is specified in the next section.';
+  const source = `${opening} ${deleted}\n`;
+  await fs.writeFile(sourcePath, source);
+  const add = async (sentenceId, text, note, extra) => (await saveAnnotation({ ...params,
+    annotation: annotation({ sentenceId, quote: text, note, line: 1, suggestion: '', ...extra }),
+  })).annotation.id;
+  const primary = await add('p1:0', opening, '请重新组织这段。');
+  const covered = await add('p1:1', quote, '请删除这句。');
+  const unrelated = await add('p1:1', quote, '另一个文件的同一句。', { file: 'other.tex' });
+  const inbox = await readStoreFile();
+  const items = inbox.docs[relPath];
+  items[0].aiResponse = { decision: 'modified', originalLatex: source.trim(), proposedLatex: revised, reply: '已改写。' };
+  items[1].aiResponse = { decision: 'declined', reply: '请与相邻修改一并查看。' };
+  items[2].aiResponse = { decision: 'declined', reply: '仍需人工确认。' };
+  await fs.writeFile(annotationsStorePath(ROOT), JSON.stringify(inbox));
+  const lookup = async (id) => (await listAnnotations(params)).annotations.find(item => item.id === id);
+  equal('related review remains pending until its parent is approved', (await lookup(covered)).status, 'replied');
+  await applyAnnotationPatch({ ...params, id: primary });
+  equal('verified deletion clears the related pending review', (await lookup(covered)).coveredBy, primary);
+  equal('verified related deletion is reported as handled', (await lookup(covered)).status, 'applied');
+  equal('an identical annotation in another file stays pending', (await lookup(unrelated)).status, 'replied');
+  equal('finalization counts only the unrelated pending review', (await finalizeAnnotations(params)).repliedCount, 1);
+
+  const saveFeedback = (note) => saveAnnotation({ ...params, annotation: annotation({
+    id: primary, sentenceId: 'p1:0', line: 1, quote: opening, note, suggestion: '',
+  }) });
+  equal('saving feedback alone keeps the patch merged', (await saveFeedback('请换一种写法。')).annotation.status, 'applied');
+  const result = await revertAnnotationPatch({ ...params, id: primary });
+  equal('revert resumes a new AI round when saved feedback exists', result.revisionRequested, true);
+  equal('revert restores the exact source', await fs.readFile(sourcePath, 'utf8'), source);
+  const reopened = await lookup(primary);
+  equal('reverted annotation is waiting for AI', reopened.status, 'open');
+  equal('reverted annotation has the new opinion', reopened.note, '请换一种写法。');
+  equal('previous AI reply remains in history', reopened.aiHistory.at(-1).reply, '已改写。');
+  equal('previous opinion remains next to the previous reply', reopened.aiHistory.at(-1).userNote, '请重新组织这段。');
+  equal('the related review returns after its deletion is reverted', (await lookup(covered)).status, 'replied');
+
+  await saveFeedback('');
+  await applyAnnotationPatch({ ...params, id: primary });
+  const fromForm = await revertAnnotationPatch({ ...params, id: primary, revisionNote: '还没点保存的新意见。' });
+  equal('reverting can submit unsaved feedback atomically', fromForm.annotation.note, '还没点保存的新意见。');
+  equal('unsaved feedback also starts another AI round', fromForm.annotation.needsRevision, true);
+
+  await saveFeedback('');
+  await applyAnnotationPatch({ ...params, id: primary });
+  const plain = await revertAnnotationPatch({ ...params, id: primary });
+  equal('revert without new feedback keeps the old AI proposal for review', plain.annotation.status, 'replied');
+  await applyAnnotationPatch({ ...params, id: primary });
+  await deleteAnnotation({ ...params, id: unrelated });
+  const finalized = await finalizeAnnotations(params);
+  equal('a verified related deletion can be archived with the primary review', finalized.archivedCount, 2);
+  const archive = JSON.parse(await fs.readFile(path.join(ROOT, finalized.archivePath), 'utf8'));
+  equal('archive retains the original related reply and its merge link', archive.annotations.find(item => item.id === covered)?.coveredBy, primary);
 }
 
 async function main() {
@@ -172,6 +346,21 @@ async function main() {
   const otherDoc = await listAnnotations({ projectRoot: ROOT, relPath: 'old.tex' });
   equal('other document starts empty', otherDoc.annotations.length, 0);
   await saveAnnotation({ projectRoot: ROOT, relPath: 'old.tex', annotation: annotation({ blockId: 'x1' }) });
+  const sourceAnchor = { before: 'previous sentence', after: 'next sentence' };
+  const anchorNote = await saveAnnotation({ projectRoot: ROOT, relPath: 'anchor-case.tex', annotation: annotation({
+    blockId: 'p1', sentenceId: 'p1:0', quote: 'A sentence formerly in this position.', sourceAnchor,
+  }) });
+  const reusedPosition = await saveAnnotation({ projectRoot: ROOT, relPath: 'anchor-case.tex', annotation: annotation({
+    blockId: 'p1', sentenceId: 'p1:0', quote: 'A different sentence at the same position.',
+  }) });
+  check('reused positional ids retain independent annotations', reusedPosition.annotation.id !== anchorNote.annotation.id);
+  const identical = await saveAnnotation({ projectRoot: ROOT, relPath: 'anchor-case.tex', annotation: annotation({
+    blockId: 'p1', sentenceId: 'p1:0', quote: 'A sentence formerly in this position.',
+    sourceAnchor: { before: 'a different previous sentence', after: 'a different next sentence' },
+  }) });
+  check('identical quotes at a reused slot with different neighbors stay independent', identical.annotation.id !== anchorNote.annotation.id);
+  const anchorRecords = (await listAnnotations({ projectRoot: ROOT, relPath: 'anchor-case.tex' })).annotations;
+  equal('neighbor context survives persistence', JSON.stringify(anchorRecords.find((item) => item.id === anchorNote.annotation.id).sourceAnchor), JSON.stringify(sourceAnchor));
   equal('annotation saved under its own doc', (await listAnnotations({ projectRoot: ROOT, relPath: 'old.tex' })).annotations.length, 1);
   equal('main.tex list unaffected', (await listAnnotations({ projectRoot: ROOT, relPath: REL })).annotations.length, 4);
 
@@ -266,8 +455,8 @@ async function main() {
   equal('export txt count', exportedTxt.count, 2);
   check('export txt has AI instruction', exportedTxt.content.includes(instruction));
   check('export txt has quote', exportedTxt.content.includes('The model is stable.'));
-  check('export txt differs from markdown', !exportedTxt.content.includes('# PaperRead'));
-  check('export txt is plain text', exportedTxt.content.includes('PaperRead 审阅修改单'));
+  check('export txt differs from markdown', !exportedTxt.content.includes('# PaperThink'));
+  check('export txt is plain text', exportedTxt.content.includes('PaperThink 审阅修改单'));
 
   const emptyExport = await exportAnnotations({ projectRoot: ROOT, relPath: 'old.tex', format: 'txt' });
   equal('export with no annotations count', emptyExport.count, 0);
@@ -284,6 +473,9 @@ async function main() {
   const secondExport = await exportAnnotations({ projectRoot: ROOT, relPath: REL, format: 'md' });
   check('consecutive exports get distinct paths', firstExport.path !== secondExport.path, `${firstExport.path} vs ${secondExport.path}`);
   check('both exported files exist', Boolean((await fs.stat(firstExport.path)) && (await fs.stat(secondExport.path))));
+  await testCancelledRevision();
+  await testStaleReviewRecovery();
+  await testCoveredReviewAndRevert();
 }
 
 try {

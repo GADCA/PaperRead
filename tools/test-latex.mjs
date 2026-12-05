@@ -438,6 +438,39 @@ equal(doc.labels['thm:main'].number, '3.1', 'theorem label number');
 equal(doc.labels['lem:bound'].number, '3.2', 'lemma label number');
 check(plainText(collectRuns(doc)).includes('Theorem 3.1'), 'theorem ref resolved');
 
+const numberingRoot = makeTempProject({ 'main.tex': String.raw`\documentclass{ieeecolor}
+\newtheorem{assumption}{Assumption}
+\newtheorem{theorem}{Theorem}[subsection]
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem*{remark}{Remark}
+\begin{document}
+\section{Model}
+\subsection{Dynamics}
+\begin{assumption}\label{ass:first}The measured output is bounded.\end{assumption}
+\begin{theorem}[Stability]\label{thm:scoped}The error converges.\end{theorem}
+\begin{lemma}The shared counter advances.\end{lemma}
+\begin{remark}A remark has no number.\end{remark}
+\subsection{Estimator}
+\begin{lemma}A new subsection resets the shared counter.\end{lemma}
+\section{Validation}
+\begin{assumption}\label{ass:second}The result is reproduced.\end{assumption}
+See Assumption \ref{ass:second} and Theorem \ref{thm:scoped}.
+\end{document}` });
+try {
+  const parsedNumbering = await parseDocument({ root: numberingRoot, relPath: 'main.tex' });
+  const boxes = flattenBlocks(parsedNumbering).filter(block => block.t === 'theorem');
+  equal(boxes.map(box => box.numberText), ['1', '1.1.1', '1.1.2', null, '1.2.1', '2'], 'theorem counters follow their declarations');
+  equal([boxes[1].headingName, boxes[1].headingNote, boxes[1].headingPunctuation], ['Theorem', 'Stability', ':'], 'IEEE heading preserves source name and custom title');
+  fs.writeFileSync(path.join(numberingRoot, 'main.aux'), String.raw`\newlabel{ass:second}{{A.7}{1}}`);
+  const compiledNumbering = await parseDocument({ root: numberingRoot, relPath: 'main.tex' });
+  const compiledBox = flattenBlocks(compiledNumbering).find(block => block.id === compiledNumbering.labels['ass:second'].targetId);
+  equal(compiledBox.numberText, 'A.7', 'compiled theorem heading uses the actual auxiliary number');
+  equal(compiledNumbering.labels['ass:second'].number, 'A.7', 'compiled heading and reference share the same number');
+  check(plainText(collectRuns(compiledNumbering)).includes('Assumption A.7'), 'compiled theorem reference is rendered');
+} finally {
+  cleanup(numberingRoot);
+}
+
 // --- lists ------------------------------------------------------------------
 const lists = flattenBlocks(doc).filter((block) => block.t === 'list');
 equal(lists.length, 3, 'list count');

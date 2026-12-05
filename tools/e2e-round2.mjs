@@ -11,7 +11,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { detectPaperReadBase } from './lib/base.mjs';
+import { detectPaperThinkBase } from './lib/base.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -143,7 +143,7 @@ async function pollJob(jobId, timeoutMs = 180_000) {
 }
 
 async function main() {
-  BASE = (BASE || (await detectPaperReadBase())).replace(/\/$/, '');
+  BASE = (BASE || (await detectPaperThinkBase())).replace(/\/$/, '');
   console.log(`Round-2 acceptance — base ${BASE}`);
   console.log(`paper: ${path.join(ROOT, REL)}`);
 

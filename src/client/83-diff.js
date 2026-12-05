@@ -1,5 +1,5 @@
 /**
- * PaperRead feature — diff mode UI (ROUND3 minimal).
+ * PaperThink feature — diff mode UI (ROUND3 minimal).
  *
  * Registers PR.features.diff (order 30):
  *   toolbar(fctx)   [diff mode only] the complete diff chrome per ROUND3 C/H:
@@ -204,8 +204,13 @@
     diff.building = true;
     diff.error = '';
     emitUi();
+    function isCurrentDocument() {
+      var current = PR.getFctx();
+      return fx.projectRoot(current) === projectRoot && fx.relPath(current) === relPath;
+    }
     PR.api.call('buildDiff', { projectRoot: projectRoot, relPath: relPath, source: source }).then(
       function (result) {
+        if (!isCurrentDocument()) return;
         diff.building = false;
         diff.error = '';
         if (!result || !result.doc) {
@@ -227,6 +232,7 @@
         }
       },
       function (error) {
+        if (!isCurrentDocument()) return;
         diff.building = false;
         diff.error = friendlyDiffError(error, !!(diff.gitLog && diff.gitLog.isRepo));
         emitUi();
@@ -243,8 +249,7 @@
     var fctx = props.fctx;
     fx.useSignal('diff-ui');
     var prefs = fx.usePrefs(fctx);
-    var mode = fx.mode(fctx);
-    if (mode !== 'diff') return null;
+    var shown = fx.mode(fctx) === 'diff';
     var project = fx.project(fctx);
     var projectGit = project && project.git;
     var log = diff.gitLog;
@@ -278,13 +283,21 @@
     });
     if (!currentKnown) options.unshift({ value: currentValue, label: currentValue });
 
-    return h(
-      React.Fragment,
-      null,
+    return h('div', {
+      className: 'pr-diff-tray',
+      id: 'pr-diff-tray',
+      'data-open': shown,
+      'aria-hidden': !shown,
+      inert: shown ? undefined : '',
+    }, h('div', { className: 'pr-diff-tray-clip' }, h('div', {
+      className: 'pr-featurebar pr-diff-controls',
+      role: 'group',
+      'aria-label': PR.t('toolbar.diff'),
+    },
       h(
         'span',
-        { className: 'prfx-row', style: { gap: '6px' } },
-        h('span', { className: 'prfx-small prfx-muted' }, PR.tf('fx.diffSource')),
+        { className: 'pr-diff-source pr-tour-diff-source' },
+        h('span', { className: 'pr-diff-source-label' }, PR.tf('fx.diffSource')),
         fx.ui.select({
           value: diff.source,
           title: PR.tf('fx.diffSourceLabel'),
@@ -302,6 +315,7 @@
           size: 'sm',
           variant: 'primary',
           icon: 'compare',
+          className: 'pr-tour-diff-start',
           disabled: diff.building || !fx.doc(fctx) || (!isRepo && files.length === 0),
           onClick: function () {
             startDiff(fctx, diff.source);
@@ -309,7 +323,7 @@
         },
         diff.building ? PR.tf('fx.diffBuilding') : PR.tf('fx.diffStart'),
       ),
-      fx.ui.toggle({
+      h('div', { className: 'pr-diff-options' }, fx.ui.toggle({
         checked: !!prefs.onlyChanges,
         label: PR.tf('fx.diffOnlyChanges'),
         title: PR.tf('fx.diffOnlyChangesTip'),
@@ -324,10 +338,10 @@
         onChange: function (value) {
           fx.setPref(fctx, 'hideDeleted', !!value);
         },
-      }),
+      })),
       diff.gitLogState === 'loading' ? h('span', { className: 'prfx-small prfx-muted' }, PR.tf('fx.diffLoadingCommits')) : null,
       diff.error ? h('span', { className: 'prfx-small prfx-err' }, diff.error) : null,
-    );
+    )));
   }
 
   /* ------------------------------------------------------------------ */

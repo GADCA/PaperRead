@@ -1,4 +1,4 @@
-# PaperRead LaTeX parser — design notes
+# PaperThink LaTeX parser — design notes
 
 Owner: latex-core. Authoritative interface: `docs/CONTRACT.md` §3.
 Entry point: `paperread-plugin/lib/host/latex/index.js` → `parseDocument({root, relPath, readFile?}) -> Promise<Doc>`.

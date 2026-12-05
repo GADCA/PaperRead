@@ -1,5 +1,5 @@
 /*
- * PaperRead document renderer.
+ * PaperThink document renderer.
  *
  * Renders the whole Doc (CONTRACT.md §3 + ROUND2 A3 additions) inside the
  * reading pane:
@@ -36,6 +36,24 @@
   'use strict';
 
   const GUTTER_BLOCKS = ['p', 'list', 'theorem', 'figure', 'table', 'heading', 'algorithm'];
+  const REVIEW_MARKS = {
+    open: { icon: 'annotate', label: 'doc.annotationAwaitingAI', priority: 2 },
+    followup: { icon: 'reload', label: 'doc.annotationRevision', priority: 5 },
+    replied: { icon: 'review', label: 'doc.annotationReview', priority: 4 },
+    declined: { priority: 3 },
+    applied: { icon: 'check', label: 'doc.annotationMerged', priority: 1 },
+  };
+
+  function annotationStage(annotation) {
+    if (annotation.status === 'applied') return 'applied';
+    if (annotation.status === 'replied') return annotation.aiResponse?.decision === 'modified' ? 'replied' : 'declined';
+    if (annotation.needsRevision || annotation.aiHistory?.length) return 'followup';
+    return 'open';
+  }
+
+  function visibleReviewStage(stage) {
+    return stage === 'declined' ? 'replied' : stage;
+  }
 
   /** Algorithm step keywords that have a localized label (round 2). */
   const ALG_KEYWORD_KEYS = {
@@ -186,13 +204,15 @@
       case 'ref':
         return h(
           'span',
-          { key: key, className: 'pr-ref', title: node.label ? '\\ref{' + node.label + '}' : undefined },
+          { key: key, className: 'pr-ref', 'data-pr-hint': node.label ? '\\ref{' + node.label + '}' : undefined },
           node.text || '??',
         );
       case 'cite':
         return h(
           'span',
-          { key: key, className: 'pr-cite', title: node.keys && node.keys.length ? '[' + node.keys.join(', ') + ']' : undefined },
+          { key: key, className: 'pr-cite', 'data-pr-hint': node.keys?.length ? PR.t('doc.bibliography') + ' ' + (node.text || '') : undefined,
+            'data-pr-hint-detail': node.keys?.join(', '),
+          },
           node.text || '',
         );
       case 'emph':
@@ -217,7 +237,9 @@
           {
             key: key,
             className: 'pr-footnote',
-            title: PR.util.plainText(node.children) || PR.t('doc.footnote', { n: node.n }),
+            tabIndex: 0,
+            'data-pr-hint': PR.t('doc.footnote', { n: node.n }),
+            'data-pr-hint-detail': PR.util.plainText(node.children) || undefined,
           },
           '[' + (node.n === undefined || node.n === null ? '?' : node.n) + ']',
         );
@@ -331,7 +353,8 @@
     }
     const extra = PR.renderHookNodes('renderSentenceExtra', fctx, [sentence, block]);
     const selected = !!(options.selectedKeys && options.selectedKeys.has(sid));
-    const reviewInfo = options.sentenceReviews && options.sentenceReviews[sid];
+    const sentenceReview = options.sentenceReviews && options.sentenceReviews[sid];
+    const reviewInfo = sentenceReview && sentenceReview.kind !== 'open' ? sentenceReview : null;
     const annotated = !!(options.annotatedSids && options.annotatedSids.has(sid));
     return h(
       'span',
@@ -346,11 +369,13 @@
         ),
         'data-sid': sid,
         'data-block': block.id,
+        tabIndex: block.id === 'p2' && fctx && fctx.state && fctx.state.project && fctx.state.project.demo ? 0 : undefined,
         'data-diff': diffActive ? diff.status : undefined,
         'data-selected': selected ? '1' : undefined,
         'data-ai-ann-id': reviewInfo ? reviewInfo.id : undefined,
         'data-ai-review': reviewInfo ? reviewInfo.kind : undefined,
-        title: diffActive && !hideDeleted && diff.oldText ? PR.t('diff.old') + diff.oldText : undefined,
+        'data-pr-hint': diffActive && !hideDeleted && diff.oldText ? PR.t('diff.old').trim().replace(/[：:]$/, '') : undefined,
+        'data-pr-hint-detail': diffActive && !hideDeleted && diff.oldText ? diff.oldText : undefined,
       },
       children,
       extra.length ? extra : null,
@@ -373,7 +398,6 @@
     if (!sentences.length) return null;
     const sentenceMode = state.prefs.showSentences !== false;
     const spans = [];
-    const plain = [];
     sentences.forEach(function (sentence) {
       const unit = lookupTranslationUnit(units, block, sentence, options);
       if (!unit) return;
@@ -382,12 +406,6 @@
       const sid = sentenceSid(block, sentence, options);
       const runs = zhRunsFor(block, sentence, options.runs, unit, options.fctx);
       const rendered = runs && runs.length ? PR.renderInline(runs, options.fctx) : zh;
-      if (!sentenceMode) {
-        /* 逐句对照关闭：中文也按普通段落渲染，不生成 data-sid 句子跨度，
-         * 从而关闭悬停联动（公式仍按占位符还原渲染）。 */
-        plain.push(h('span', { key: 'zhp:' + sid, className: 'pr-zh-plain-sent' }, rendered));
-        return;
-      }
       const selected = !!(options.selectedKeys && options.selectedKeys.has(sid));
       spans.push(
         h(
@@ -403,11 +421,8 @@
         ),
       );
     });
-    if (!sentenceMode) {
-      if (!plain.length) return null;
-      return h('p', { className: 'pr-zh pr-zh-flat' }, plain);
-    }
     if (!spans.length) return null;
+    if (!sentenceMode) return h('p', { className: 'pr-zh pr-zh-flat' }, spans);
     return h('p', { className: 'pr-zh' }, spans);
   }
 
@@ -421,8 +436,8 @@
       ctx.state.mode === 'diff' &&
       ctx.state.prefs.onlyChanges === true;
     if (!only) {
-      return list.map(function (block) {
-        return h(BlockShell, { key: block.id, block: block, ctx: ctx });
+      return list.map(function (block, index) {
+        return h(BlockShell, { key: block.id, block: block, ctx: ctx, leadingHeading: index === 0 ? options.leadingHeading : null });
       });
     }
     const out = [];
@@ -486,28 +501,23 @@
     const ctx = props.ctx;
     const state = ctx.state;
     const fctx = ctx.fctx;
-    const annotations = ctx.annotationsByBlock[block.id] || null;
-    const annotationCount = annotations ? annotations.length : 0;
-    const hasParagraphAnnotation = !!(
-      annotations &&
-      annotations.some(function (ann) {
-        return ann && !ann.sentenceId;
-      })
-    );
-    const diffChanged = !!(state.mode === 'diff' && block.diffStatus && block.diffStatus !== 'unchanged');
-    /* round 3: block-level selection fallback when no sentence keys were given,
-     * or when 逐句对照 is off (sentence spans are not rendered then, so the blue
-     * selection highlight must fall back to the whole block). */
-    const selection = state.selection || null;
-    const sentenceMode = state.prefs.showSentences !== false;
-    let blockSelected = false;
-    if (selection && selection.blockId === block.id) {
-      const keys = Array.isArray(selection.sentenceKeys) ? selection.sentenceKeys : [];
-      blockSelected = !sentenceMode || keys.length === 0;
+    const annotations = ctx.annotationsByBlock[block.id] || [];
+    const annotationCount = annotations.length;
+    const counts = {};
+    let paragraphStage;
+    for (const annotation of annotations) {
+      const stage = visibleReviewStage(annotationStage(annotation));
+      counts[stage] = (counts[stage] || 0) + 1;
+      if (!annotation.sentenceId && (!paragraphStage || REVIEW_MARKS[stage].priority > REVIEW_MARKS[paragraphStage].priority)) {
+        paragraphStage = stage;
+      }
     }
-    const inner = renderBlockInner(block, ctx);
+    const diffChanged = !!(state.mode === 'diff' && block.diffStatus && block.diffStatus !== 'unchanged');
+    const inner = renderBlockInner(block, ctx, props.leadingHeading);
     const after = PR.renderHookNodes('renderBlockAfter', fctx, [block]);
     const showGutter = state.prefs.gutter !== false && GUTTER_BLOCKS.indexOf(block.t) >= 0;
+    const stages = Object.keys(REVIEW_MARKS).filter((stage) => counts[stage]);
+    const countDetails = stages.map((stage) => PR.t(REVIEW_MARKS[stage].label, { n: counts[stage] }));
     const gutter = showGutter
       ? h(
           'div',
@@ -518,15 +528,20 @@
               type: 'button',
               className: PR.util.cls('pr-gutter-btn', annotationCount && 'pr-gutter-has'),
               'data-block-id': block.id,
-              title: annotationCount ? PR.t('doc.annotatedTitle', { n: annotationCount }) : PR.t('doc.annotate'),
+              'data-pr-hint': annotationCount ? PR.t('doc.annotatedTitle', { n: annotationCount }) : PR.t('doc.annotate'),
+              'data-pr-hint-detail': countDetails.length ? countDetails.join('\n') : undefined,
+              'aria-label': [PR.t('doc.annotate'), ...countDetails].join(' · '),
               onClick: function (event) {
                 event.stopPropagation();
                 const actions = PR.actions || ctx.actions;
                 if (actions && typeof actions.openAnnotationEditor === 'function') actions.openAnnotationEditor(block.id);
               },
             },
-            h(PR.Icon, { name: annotationCount ? 'annotate' : 'plus', size: 12 }),
-            annotationCount ? h('span', { className: 'pr-gutter-count' }, String(annotationCount)) : null,
+            annotationCount ? stages.map((stage) => h(
+              'span', { key: stage, className: 'pr-gutter-mark', 'data-review-stage': stage },
+              h(PR.Icon, { name: REVIEW_MARKS[stage].icon, size: 12 }),
+              h('span', { className: 'pr-gutter-count' }, String(counts[stage])),
+            )) : h(PR.Icon, { name: 'plus', size: 12 }),
           ),
         )
       : null;
@@ -536,12 +551,13 @@
         className: PR.util.cls(
           'pr-block',
           'pr-block-' + block.t,
+          showGutter && 'pr-block-with-gutter',
           diffChanged && 'pr-block-changed',
           annotationCount && 'pr-has-annotations',
-          hasParagraphAnnotation && 'pr-annotated',
-          blockSelected && 'pr-selected-block',
+          paragraphStage && 'pr-annotated',
         ),
         'data-block-id': block.id,
+        'data-review-stage': paragraphStage,
       },
       h('div', { className: 'pr-block-body' }, inner),
       gutter,
@@ -549,13 +565,12 @@
     );
   }
 
-  function renderParagraph(block, ctx) {
+  function renderParagraph(block, ctx, leadingHeading) {
     const state = ctx.state;
     const runs = block.runs || [];
     const sentences = block.sentences || [];
-    const useSentences = state.prefs.showSentences !== false && sentences.length > 0;
     const options = { block: block, state: state, fctx: ctx.fctx, kind: 'p', selectedKeys: ctx.selectedKeys, annotatedSids: ctx.annotatedSids, sentenceReviews: ctx.sentenceReviews };
-    const en = useSentences ? renderSentenceSet(runs, sentences, options) : PR.renderInline(runs, ctx.fctx);
+    const en = renderSentenceSet(runs, sentences, options);
     const zh = renderZhBlock(block, { state: state, fctx: ctx.fctx, runs: runs, sentences: sentences, kind: 'p', selectedKeys: ctx.selectedKeys });
     return h(
       React.Fragment,
@@ -563,6 +578,8 @@
       h(
         'p',
         { className: PR.util.cls('pr-p', block.noIndent && 'pr-noindent', block.align === 'center' && 'pr-center') },
+        leadingHeading,
+        leadingHeading ? ' ' : null,
         en,
       ),
       zh,
@@ -625,9 +642,8 @@
         const runs = item.runs || [];
         const sentences = item.sentences || [];
         const state = ctx.state;
-        const useSentences = state.prefs.showSentences !== false && sentences.length > 0;
         const options = { block: block, state: state, fctx: ctx.fctx, kind: 'list', itemIndex: itemIndex, selectedKeys: ctx.selectedKeys, annotatedSids: ctx.annotatedSids, sentenceReviews: ctx.sentenceReviews };
-        const en = useSentences ? renderSentenceSet(runs, sentences, options) : PR.renderInline(runs, ctx.fctx);
+        const en = renderSentenceSet(runs, sentences, options);
         const zh = renderZhBlock(block, { state: state, fctx: ctx.fctx, runs: runs, sentences: sentences, kind: 'list', itemIndex: itemIndex, selectedKeys: ctx.selectedKeys });
         const nested = item.blocks && item.blocks.length ? renderBlocks(item.blocks, ctx, { noCollapse: true }) : null;
         return h('li', { className: 'pr-li', key: 'li' + itemIndex }, en, zh, nested);
@@ -639,9 +655,8 @@
     const captionRuns = block.captionRuns || [];
     const captionSentences = block.captionSentences || [];
     const state = ctx.state;
-    const useSentences = state.prefs.showSentences !== false && captionSentences.length > 0;
     const options = { block: block, state: state, fctx: ctx.fctx, kind: kind, selectedKeys: ctx.selectedKeys, annotatedSids: ctx.annotatedSids, sentenceReviews: ctx.sentenceReviews };
-    const body = useSentences ? renderSentenceSet(captionRuns, captionSentences, options) : PR.renderInline(captionRuns, ctx.fctx);
+    const body = renderSentenceSet(captionRuns, captionSentences, options);
     const zh = renderZhBlock(block, { state: state, fctx: ctx.fctx, runs: captionRuns, sentences: captionSentences, kind: kind, selectedKeys: ctx.selectedKeys });
     const label = captionLabel(kindKey, block.numberText);
     return h(
@@ -662,7 +677,7 @@
     const hasCaption = (block.captionRuns && block.captionRuns.length) || (block.captionSentences && block.captionSentences.length) || block.numberText;
     return h(
       'figure',
-      { className: 'pr-figure' },
+      { className: 'pr-figure', 'data-multiple': images.length > 1 || undefined },
       images.length
         ? h(
             'div',
@@ -756,24 +771,25 @@
 
   function renderTheorem(block, ctx) {
     const env = String(block.env || 'theorem');
-    const label = theoremEnvLabel(env);
+    const label = block.headingName || theoremEnvLabel(env);
     const numberText =
       block.numberText !== null && block.numberText !== undefined && block.numberText !== ''
         ? String(block.numberText)
         : block.number !== null && block.number !== undefined
           ? String(block.number)
           : '';
-    const customTitle = isDefaultEnvTitle(block.title, env) ? '' : String(block.title).trim();
-    const body = block.blocks && block.blocks.length ? renderBlocks(block.blocks, ctx, { noCollapse: true }) : null;
+    const customTitle = block.headingNote ?? (isDefaultEnvTitle(block.title, env) ? '' : String(block.title).trim());
+    const note = customTitle ? block.headingName ? ' (' + customTitle + ')' : '（' + customTitle + '）' : '';
+    const heading = h('span', {
+      className: PR.util.cls('pr-thm-label', block.headingPunctuation === ':' && 'pr-thm-label-ieee'),
+      lang: block.headingName ? 'en' : undefined,
+    }, label + (numberText ? ' ' + numberText : '') + note + (block.headingPunctuation || ''));
+    const inline = block.blocks?.[0]?.t === 'p';
+    const body = renderBlocks(block.blocks, ctx, { noCollapse: true, leadingHeading: inline ? heading : null });
     return h(
       'div',
       { className: PR.util.cls('pr-theorem', 'pr-thm-' + env) },
-      h(
-        'div',
-        { className: 'pr-thm-head' },
-        h('span', { className: 'pr-thm-label' }, label + (numberText ? ' ' + numberText : '')),
-        customTitle ? h('span', { className: 'pr-thm-title' }, '（' + customTitle + '）') : null,
-      ),
+      inline ? null : h('div', { className: 'pr-thm-head' }, heading),
       h('div', { className: 'pr-thm-body' }, body),
       block.qed ? h('div', { className: 'pr-thm-qed' }, '∎') : null,
     );
@@ -786,11 +802,8 @@
     const captionRuns = block.captionRuns || [];
     const captionSentences = block.captionSentences || [];
     const state = ctx.state;
-    const useSentences = state.prefs.showSentences !== false && captionSentences.length > 0;
     const capOptions = { block: block, state: state, fctx: ctx.fctx, kind: 'cap', selectedKeys: ctx.selectedKeys };
-    const capBody = useSentences
-      ? renderSentenceSet(captionRuns, captionSentences, capOptions)
-      : PR.renderInline(captionRuns, ctx.fctx);
+    const capBody = renderSentenceSet(captionRuns, captionSentences, capOptions);
     const capZh = renderZhBlock(block, {
       state: state,
       fctx: ctx.fctx,
@@ -811,10 +824,7 @@
       const runs = (step && step.runs) || [];
       const sentences = (step && step.sentences) || [];
       const stepOptions = { block: block, state: state, fctx: ctx.fctx, kind: 'alg', stepIndex: stepIndex, selectedKeys: ctx.selectedKeys };
-      const useStepSentences = state.prefs.showSentences !== false && sentences.length > 0;
-      const body = useStepSentences
-        ? renderSentenceSet(runs, sentences, stepOptions)
-        : PR.renderInline(runs, ctx.fctx);
+      const body = renderSentenceSet(runs, sentences, stepOptions);
       const stepZh = renderZhBlock(block, {
         state: state,
         fctx: ctx.fctx,
@@ -897,7 +907,7 @@
           href: href,
           target: '_blank',
           rel: 'noreferrer noopener',
-          title: PR.t('doc.pdfHint'),
+          'data-pr-hint': PR.t('doc.pdfHint'),
         },
         h(PR.Icon, { name: 'file', size: 12 }),
         h('span', null, name),
@@ -911,7 +921,7 @@
         href: href,
         target: '_blank',
         rel: 'noreferrer noopener',
-        title: PR.t('doc.pdfHint'),
+        'data-pr-hint': PR.t('doc.pdfHint'),
       },
       h(PR.Icon, { name: 'file', size: 22 }),
       h(
@@ -933,7 +943,8 @@
       src: image.src,
       alt: image.alt || '',
       loading: 'lazy',
-      style: image.width ? { width: image.width } : undefined,
+      decoding: 'async',
+      style: image.width ? { '--pr-figure-source-width': image.width } : undefined,
     });
   }
 
@@ -943,10 +954,7 @@
     const runs = block.runs || [];
     const sentences = block.sentences || [];
     const state = ctx.state;
-    const useSentences = state.prefs.showSentences !== false && sentences.length > 0;
-    const body = useSentences
-      ? renderSentenceSet(runs, sentences, { block: block, state: state, fctx: ctx.fctx, kind: 'p', selectedKeys: ctx.selectedKeys })
-      : PR.renderInline(runs, ctx.fctx);
+    const body = renderSentenceSet(runs, sentences, { block: block, state: state, fctx: ctx.fctx, kind: 'p', selectedKeys: ctx.selectedKeys });
     return h(
       tag,
       { className: 'pr-heading pr-heading-' + level },
@@ -994,11 +1002,11 @@
     );
   }
 
-  function renderBlockInner(block, ctx) {
+  function renderBlockInner(block, ctx, leadingHeading) {
     if (!block || typeof block !== 'object') return null;
     switch (block.t) {
       case 'p':
-        return renderParagraph(block, ctx);
+        return renderParagraph(block, ctx, leadingHeading);
       case 'eq':
         return renderEquation(block, ctx);
       case 'list':
@@ -1366,7 +1374,7 @@
 
   /* --------------------------------------------------------------------- root */
 
-  PR.DocView = function DocView(props) {
+  function DocView(props) {
     const state = props.state;
     const actions = props.actions;
     const fctx = props.fctx;
@@ -1388,9 +1396,12 @@
       function () {
         const map = {};
         (state.annotations || []).forEach(function (annotation) {
-          if (!annotation || !annotation.blockId) return;
-          if (!map[annotation.blockId]) map[annotation.blockId] = [];
-          map[annotation.blockId].push(annotation);
+          if (!annotation || annotation.anchorState === 'unresolved' || annotation.status === 'rejected') return;
+          const ids = annotation.anchorBlockIds || (annotation.blockId ? [annotation.blockId] : []);
+          ids.forEach(function (id) {
+            if (!map[id]) map[id] = [];
+            map[id].push(annotation);
+          });
         });
         return map;
       },
@@ -1401,9 +1412,7 @@
       function () {
         const set = new Set();
         (state.annotations || []).forEach(function (annotation) {
-          if (annotation && typeof annotation.sentenceId === 'string' && annotation.sentenceId) {
-            set.add(annotation.sentenceId);
-          }
+          PR.annotationSentenceIds(annotation).forEach((sid) => set.add(sid));
         });
         return set;
       },
@@ -1414,17 +1423,16 @@
       function () {
         const map = {};
         (state.annotations || []).forEach(function (annotation) {
-          if (!annotation || !annotation.sentenceId) return;
-          const sid = annotation.sentenceId;
-          let kind = '';
-          if (annotation.status === 'replied') {
-            kind = annotation.aiResponse && annotation.aiResponse.decision === 'modified' ? 'replied' : 'declined';
-          } else if (annotation.status === 'applied') {
-            kind = 'applied';
-          } else if (annotation.needsRevision || (Array.isArray(annotation.aiHistory) && annotation.aiHistory.length > 0)) {
-            kind = 'followup';
-          }
-          if (kind) map[sid] = { id: annotation.id, kind: kind };
+          const sids = PR.annotationSentenceIds(annotation);
+          if (!sids.length) return;
+          const kind = annotationStage(annotation);
+          const at = annotation.updatedAt || annotation.createdAt || '';
+          sids.forEach(function (sid) {
+            const current = map[sid];
+            if (!current || REVIEW_MARKS[kind].priority > REVIEW_MARKS[current.kind].priority || (kind === current.kind && at > current.at)) {
+              map[sid] = { id: annotation.id, kind: kind, at };
+            }
+          });
         });
         return map;
       },
@@ -1434,7 +1442,7 @@
     /* Round 3: persistent selection → Set of data-sid keys rendered as pr-selected.
      * Selection lives in the store, so it survives clicks/scroll/chat focus and is
      * only cleared by a new selection, Esc, clearSelection() or doc/mode switch. */
-    const selection = state.selection || null;
+    const selection = state.selection?.scope ? null : state.selection;
     const selectedKeys = React.useMemo(
       function () {
         const set = new Set();
@@ -1449,6 +1457,7 @@
     );
 
     /* delegated sentence hover: DOM class only, no React state */
+    const isDemo = !!(state.project && state.project.demo);
     function findSidTarget(node) {
       const root = docRef.current;
       let current = node;
@@ -1471,12 +1480,16 @@
       if (!id) return;
       const nodes = root.querySelectorAll(sidSelector(id));
       for (let i = 0; i < nodes.length; i++) nodes[i].classList.remove('pr-hl');
+      if (isDemo) PR.fx.emit('tour-alignment', { sid: id, highlighted: false });
     }
     function applyHover(sid) {
       const root = docRef.current;
       if (!root) return;
       const nodes = root.querySelectorAll(sidSelector(sid));
       for (let i = 0; i < nodes.length; i++) nodes[i].classList.add('pr-hl');
+      if (isDemo && root.querySelector('.pr-zh-sent' + sidSelector(sid))) {
+        PR.fx.emit('tour-alignment', { sid: sid, highlighted: true });
+      }
     }
     function sentenceModeOn() {
       try {
@@ -1487,15 +1500,26 @@
         return true;
       }
     }
+    function highlightSentence(event) {
+      if (!sentenceModeOn()) return;
+      const sid = findSidTarget(event.target);
+      if (!sid || sid === hoverRef.current) return;
+      clearHover();
+      hoverRef.current = sid;
+      applyHover(sid);
+    }
+    React.useEffect(function () {
+      if (state.prefs.showSentences !== false) return;
+      clearHover();
+      hoverRef.current = '';
+    }, [state.prefs.showSentences]);
     const hoverHandlers = {
-      onMouseOver: function (event) {
-        if (!sentenceModeOn()) return;
-        const sid = findSidTarget(event.target);
-        if (!sid || sid === hoverRef.current) return;
+      onMouseOver: highlightSentence,
+      onFocus: isDemo ? highlightSentence : undefined,
+      onBlur: isDemo ? function () {
         clearHover();
-        hoverRef.current = sid;
-        applyHover(sid);
-      },
+        hoverRef.current = '';
+      } : undefined,
       onMouseOut: function (event) {
         if (!sentenceModeOn()) return;
         const next = findSidTarget(event.relatedTarget);
@@ -1603,5 +1627,11 @@
         : null,
       renderWarnings(doc),
     );
-  };
+  }
+
+  const readerInputs = ['doc', 'project', 'loading', 'translation', 'diff', 'mode', 'annotations', 'selection', 'focusSectionId', 'localeRevision'];
+  const readerPrefs = ['showZh', 'showSentences', 'focusMode', 'serif', 'hideDeleted', 'onlyChanges', 'gutter'];
+  PR.DocView = React.memo(DocView, (previous, next) => previous.actions === next.actions &&
+    readerInputs.every((key) => previous.state[key] === next.state[key]) &&
+    readerPrefs.every((key) => previous.state.prefs[key] === next.state.prefs[key]));
 })();

@@ -801,7 +801,7 @@ async function integrationTests() {
   await fs.mkdir(repo, { recursive: true });
   await run(repo, ['init', '-b', 'main']);
   await run(repo, ['config', 'user.email', 'paperread@example.com']);
-  await run(repo, ['config', 'user.name', 'PaperRead Tester']);
+  await run(repo, ['config', 'user.name', 'PaperThink Tester']);
   await run(repo, ['config', 'commit.gpgsign', 'false']);
   await fs.writeFile(path.join(repo, 'main.tex'), oldContent, 'utf8');
   await run(repo, ['add', '-A']);
@@ -857,7 +857,7 @@ async function integrationTests() {
   await fs.mkdir(chapterDir, { recursive: true });
   await run(includeRepo, ['init', '-b', 'main']);
   await run(includeRepo, ['config', 'user.email', 'paperread@example.com']);
-  await run(includeRepo, ['config', 'user.name', 'PaperRead Tester']);
+  await run(includeRepo, ['config', 'user.name', 'PaperThink Tester']);
   await run(includeRepo, ['config', 'commit.gpgsign', 'false']);
   const mainWithInclude = [
     '\\documentclass{article}',
@@ -919,7 +919,7 @@ async function integrationTests() {
   await fs.mkdir(bibRepo, { recursive: true });
   await run(bibRepo, ['init', '-b', 'main']);
   await run(bibRepo, ['config', 'user.email', 'paperread@example.com']);
-  await run(bibRepo, ['config', 'user.name', 'PaperRead Tester']);
+  await run(bibRepo, ['config', 'user.name', 'PaperThink Tester']);
   await run(bibRepo, ['config', 'commit.gpgsign', 'false']);
   const bibMain = [
     '\\documentclass{article}',
@@ -989,7 +989,7 @@ async function integrationTests() {
     await fs.cp(paperARoot, projectCopy, { recursive: true });
     await run(projectCopy, ['init', '-b', 'main']);
     await run(projectCopy, ['config', 'user.email', 'paperread@example.com']);
-    await run(projectCopy, ['config', 'user.name', 'PaperRead Tester']);
+    await run(projectCopy, ['config', 'user.name', 'PaperThink Tester']);
     await run(projectCopy, ['config', 'commit.gpgsign', 'false']);
     await run(projectCopy, ['add', '-A']);
     await run(projectCopy, ['commit', '-m', 'baseline paper-a snapshot']);

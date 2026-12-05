@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Offline test suite for the PaperRead Round-2 host chat module (lib/host/chat.js).
+ * Offline test suite for the PaperThink Round-2 host chat module (lib/host/chat.js).
  *
  * Covers:
  *  - chatConfig(): no-key shape, model discovery/filter/labels, default-model
@@ -32,6 +32,8 @@ const DSH_HOME = path.join(TMP_ROOT, 'dsh-home');
 await fs.mkdir(DSH_HOME, { recursive: true });
 process.env.DSH_HOME = DSH_HOME;
 delete process.env.DEEPSEEK_API_KEY;
+delete process.env.DMXAPI_API_KEY;
+delete process.env.DMXAPI_BASE_URL;
 
 const settingsMod = await import(pathToFileURL(path.join(PLUGIN_ROOT, 'lib/host/settings.js')).href);
 const chat = await import(pathToFileURL(path.join(PLUGIN_ROOT, 'lib/host/chat.js')).href);
@@ -608,7 +610,138 @@ await test('chat rejects when there is no API key', async () => {
   assert.equal(mock.calls, 0);
 });
 
+await test('DMXAPI discovers compatible models and streams with the selected site token', async () => {
+  await resetState({ envKey: 'test-deepseek-only' });
+  await settingsMod.saveSettings({ apiBase: 'https://www.dmxapi.cn/v1/chat/completions/', model: 'gpt-5.6-sol' });
+  const mock = mockFetch(async ({ request }) => request.method === 'GET' ? jsonResponse({
+    data: [
+      { id: 'qwen3.7-plus', supported_endpoint_types: ['openai'] },
+      { id: 'gpt-5.6-sol' },
+      { id: 'responses-only', supported_endpoint_types: ['openai-responses'] },
+      { id: 'text-embedding-3' },
+    ],
+  }) : sseResponseChunked(sseText(successSseEvents()), 16));
+  chat.__setFetchImpl(mock.fetch);
+  assert.equal((await chat.chatConfig()).hasApiKey, false);
+  assert.equal(mock.calls, 0, 'the DeepSeek environment key cannot be sent to DMXAPI');
+
+  await settingsMod.saveSettings({ apiKey: 'test-dmx-cn' });
+  const config = await chat.chatConfig();
+  assert.deepEqual(config.models.map(({ id }) => id), ['qwen3.7-plus', 'gpt-5.6-sol']);
+  assert.equal(config.defaultModel, 'gpt-5.6-sol');
+  assert.equal(mock.requests[0].url, 'https://www.dmxapi.cn/v1/models');
+  await collectStream(chat.streamChat({ messages: USER_MESSAGE }));
+  assert.equal(mock.requests[1].url, 'https://www.dmxapi.cn/v1/chat/completions');
+  assert.equal(mock.requests[1].headers.authorization, 'Bearer test-dmx-cn');
+  assert.equal(mock.requests[1].body.model, 'gpt-5.6-sol');
+  assert.equal(mock.requests[1].body.max_completion_tokens, 2048);
+  assert.equal(mock.requests[1].body.temperature, undefined);
+
+  await settingsMod.saveSettings({ chatModel: 'qwen3.7-plus' });
+  await settingsMod.saveSettings({ apiBase: 'https://www.dmxapi.com' });
+  assert.equal((await chat.chatConfig()).hasApiKey, false);
+  await settingsMod.saveSettings({ apiKey: 'test-dmx-com' });
+  assert.equal((await chat.chatConfig()).defaultModel, 'gpt-5.6-sol');
+  assert.equal(mock.requests.at(-1).headers.authorization, 'Bearer test-dmx-com');
+  await settingsMod.saveSettings({ apiBase: 'https://www.dmxapi.cn/v1' });
+  assert.equal((await chat.chatConfig()).defaultModel, 'qwen3.7-plus');
+  assert.equal(mock.requests.at(-1).headers.authorization, 'Bearer test-dmx-cn');
+});
+
+await test('thinking levels are routed to the catalog model using each provider protocol', async () => {
+  await resetState();
+  await settingsMod.saveSettings({ apiBase: 'https://www.dmxapi.cn/v1', apiKey: 'test-dmx', model: 'gemini-4-neon' });
+  const items = [
+    { id: 'gpt-6.2-astra', supported_endpoint_types: ['openai'] },
+    { id: 'gpt-6.2-sol', supported_endpoint_types: ['openai_response'] },
+    { id: 'claude-opus-5-5', supported_endpoint_types: ['anthropic'] },
+    { id: 'gemini-4-neon', supported_endpoint_types: ['gemini'] },
+    { id: 'gemini-4-carbon', supported_endpoint_types: ['gemini'] },
+    { id: 'deepseek-flash', supported_endpoint_types: ['openai'], effort: { supported_levels: ['low', 'high'] } },
+  ];
+  const mock = mockFetch(async ({ request }) => {
+    if (request.method === 'GET') return jsonResponse({ data: items });
+    if (request.url.endsWith('/messages')) return sseResponseChunked(sseText([
+      { type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 11 } } },
+      { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'ignore' } },
+      { type: 'content_block_delta', delta: { type: 'text_delta', text: 'Claude answer' } },
+      { type: 'message_delta', usage: { output_tokens: 3 } }, { type: 'message_stop' },
+    ]), 11);
+    if (request.url.includes(':streamGenerateContent')) return sseResponseChunked(sseText([
+      { candidates: [{ content: { parts: [{ text: 'ignore', thought: true }, { text: 'Gemini answer' }] } }] },
+    ]), 13);
+    if (request.url.endsWith('/responses')) return sseResponseChunked(sseText([
+      { type: 'response.output_text.delta', delta: 'GPT answer' },
+      { type: 'response.completed', response: { model: 'gpt-6.2-sol' } },
+    ]), 11);
+    return sseResponseChunked(sseText(successSseEvents()), 14);
+  });
+  chat.__setFetchImpl(mock.fetch);
+  const { models } = await chat.chatConfig();
+  assert.deepEqual(models.map(({id}) => id), items.map(({id})=>id));
+  assert.deepEqual(models.at(-1).efforts, ['none', 'low', 'high']);
+  const send = (model, effort) => collectStream(chat.streamChat({ messages: USER_MESSAGE, model, effort }));
+  await send('gpt-6.2-astra', 'medium');
+  assert.equal(mock.requests.at(-1).body.reasoning_effort, 'medium');
+  assert.equal(mock.requests.at(-1).body.max_completion_tokens, 8192);
+  assert.equal((await send('gpt-6.2-sol', 'xhigh'))[0].text, 'GPT answer');
+  assert.equal(mock.requests.at(-1).body.reasoning.effort, 'xhigh');
+  const claude = await send('claude-opus-5-5', 'high');
+  assert.deepEqual(claude.filter(({type})=>type==='delta').map(({text})=>text), ['Claude answer']);
+  assert.deepEqual(claude.at(-1).usage, { prompt_tokens: 11, completion_tokens: 3 });
+  assert.equal(mock.requests.at(-1).headers['x-api-key'], 'test-dmx');
+  assert.deepEqual(mock.requests.at(-1).body.output_config, { effort: 'high' });
+  const gemini = await send('gemini-4-neon', 'xhigh');
+  assert.equal(gemini[0].text, 'Gemini answer');
+  assert.match(mock.requests.at(-1).url, /v1beta\/models\/gemini-4-neon:streamGenerateContent\?alt=sse$/);
+  assert.equal(mock.requests.at(-1).body.generationConfig.thinkingConfig.thinkingLevel, 'XHIGH');
+  await send('deepseek-flash', 'none');
+  assert.deepEqual(mock.requests.at(-1).body.thinking, { type: 'disabled' });
+  assert.ok(!Object.hasOwn(mock.requests.at(-1).body, 'reasoning_effort'));
+  await send('deepseek-flash', 'high');
+  assert.deepEqual(mock.requests.at(-1).body.thinking, { type: 'enabled' });
+  assert.equal(mock.requests.at(-1).body.reasoning_effort, 'high');
+  const calls = mock.calls;
+  await assert.rejects(send('gemini-4-carbon', 'xhigh'), { code: 'CHAT_EFFORT_UNAVAILABLE' });
+  await assert.rejects(send('deepseek-flash', 'max'), { code: 'CHAT_EFFORT_UNAVAILABLE' });
+  assert.equal(mock.calls, calls);
+});
+
 // ---------------------------------------------------------------------------
+await test('model diagnostics use only a synthetic prompt and report writing-format failures separately', async () => {
+  await resetState();
+  await settingsMod.saveSettings({ apiBase: 'https://www.dmxapi.cn/v1', apiKey: 'test-dmx', model: 'gemini-4-neon' });
+  const data = { response: 'A suggestion.', reviews: [{ id: 'paperthink-probe', decision: 'modified',
+    reply: 'Made it concise.', originalLatex: 'The sensor was very accurate.', proposedLatex: 'The sensor was accurate.' }] };
+  let structuredAccepted = false;
+  const mock = mockFetch(async ({ request }) => {
+    if (request.method === 'GET') return jsonResponse({ data: [{ id: 'gemini-4-neon', supported_endpoint_types: ['gemini'] }] });
+    const generation = request.body.generationConfig;
+    assert.match(request.url, /gemini-4-neon:generateContent$/);
+    assert.equal(generation.thinkingConfig.thinkingLevel, 'HIGH');
+    assert.ok(!JSON.stringify(request.body).includes('SECRET_TEST_SOURCE'));
+    if (!structuredAccepted && generation.responseJsonSchema) {
+      structuredAccepted = true;
+      return jsonResponse({ error: { message: 'responseJsonSchema is unsupported' } }, 400);
+    }
+    const text = generation.responseJsonSchema ? 'I can answer, but returned plain text.' : JSON.stringify(data);
+    return jsonResponse({ candidates: [{ content: { parts: [{ text }] } }] });
+  });
+  chat.__setFetchImpl(mock.fetch);
+  await chat.chatTestModels();
+  const params = { model: 'gemini-4-neon', effort: 'high', context: { sectionText: 'SECRET_TEST_SOURCE' } };
+  const first = await chat.testModelResponse(params);
+  assert.equal(first.writing, true);
+  assert.equal(mock.requests[1].body.generationConfig.responseMimeType, 'application/json');
+  assert.equal(mock.requests[2].body.generationConfig.responseMimeType, undefined);
+  const second = await chat.testModelResponse(params);
+  assert.equal(second.responded, true);
+  assert.equal(second.writing, false);
+  const otherEndpoint = await chat.chatTestModels({ apiBase: 'https://example.test/v1' });
+  assert.equal(otherEndpoint.hasApiKey, false);
+  assert.equal(mock.calls, 4, 'never forward a saved key to a new custom endpoint');
+});
+
 // Summary + cleanup
 // ---------------------------------------------------------------------------
 

@@ -1,5 +1,5 @@
 /*
- * PaperRead outline (TOC) column.
+ * PaperThink outline (TOC) column.
  *
  * - hierarchical section tree with LaTeX numbering (document order = pre-order)
  * - click jumps inside the reading pane (uses PR.appContext.scrollToSection)
@@ -75,7 +75,7 @@
     /* annotations */
     const annotations = (state && state.annotations) || [];
     annotations.forEach(function (annotation) {
-      if (!annotation || !annotation.blockId) return;
+      if (!annotation || !annotation.blockId || annotation.anchorState === 'unresolved' || annotation.status === 'rejected') return;
       const sectionId = index.blockSection[annotation.blockId] || '__root';
       slot(sectionId).ann += 1;
       result.totals.ann += 1;
@@ -144,9 +144,11 @@
           depth >= 0 && 'pr-toc-l' + Math.min(depth + 1, 5),
         ),
         role: 'button',
+        'aria-current': props.active ? 'location' : undefined,
+        'data-tour-section': props.sectionId,
         tabIndex: 0,
         style: { paddingLeft: indent + 'em' },
-        title: (props.number ? props.number + '  ' : '') + (props.title || ''),
+        'data-pr-hint': (props.number ? props.number + '  ' : '') + (props.title || ''),
         onClick: props.onClick,
         onKeyDown: function (event) {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -158,12 +160,12 @@
       h('span', { className: 'pr-toc-num' }, props.number || ''),
       h('span', { className: 'pr-toc-title' }, props.title || ''),
       badges && badges.zh
-        ? h('span', { className: 'pr-toc-badge pr-toc-badge-zh', title: PR.t('toc.translated') }, '译')
+        ? h('span', { className: 'pr-toc-badge pr-toc-badge-zh', 'data-pr-hint': PR.t('toc.translated') }, '译')
         : null,
       badges && badges.ann
         ? h(
             'span',
-            { className: 'pr-toc-badge pr-toc-badge-ann', title: PR.t('toc.annotations', { n: badges.ann }) },
+            { className: 'pr-toc-badge pr-toc-badge-ann', 'data-pr-hint': PR.t('toc.annotations', { n: badges.ann }) },
             String(badges.ann),
           )
         : null,
@@ -173,7 +175,7 @@
             'span',
             {
               className: 'pr-toc-badge pr-toc-badge-add',
-              title: PR.t('toc.diffAddTitle', { n: diff.add }),
+              'data-pr-hint': PR.t('toc.diffAddTitle', { n: diff.add }),
             },
             '+' + diff.add,
           )
@@ -183,7 +185,7 @@
             'span',
             {
               className: 'pr-toc-badge pr-toc-badge-del',
-              title: PR.t('toc.diffDelTitle', { n: diff.del }),
+              'data-pr-hint': PR.t('toc.diffDelTitle', { n: diff.del }),
             },
             '-' + diff.del,
           )
@@ -251,13 +253,14 @@
     );
 
     const focusMode = !!state.prefs.focusMode;
+    const collapsed = !!state.prefs.tocCollapsed;
     const focusedId = focusMode ? state.focusSectionId || '' : '';
 
     /* scroll spy: track which section anchor is at the top of the reading pane */
     React.useEffect(
       function () {
         const el = scrollRef && scrollRef.current;
-        if (!el || !doc) return undefined;
+        if (!el || !doc || collapsed) return undefined;
         let rafId = 0;
         let last = '';
         function measure() {
@@ -266,14 +269,14 @@
           if (!anchors.length) return;
           const paneTop = el.getBoundingClientRect().top;
           const threshold = paneTop + 72;
-          let current = anchors[0].getAttribute('data-pr-sec') || '';
-          for (let i = 0; i < anchors.length; i++) {
-            if (anchors[i].getBoundingClientRect().top - threshold <= 0) {
-              current = anchors[i].getAttribute('data-pr-sec') || current;
-            } else {
-              break;
-            }
+          let low = 0;
+          let high = anchors.length - 1;
+          while (low < high) {
+            const middle = Math.ceil((low + high) / 2);
+            if (anchors[middle].getBoundingClientRect().top <= threshold) low = middle;
+            else high = middle - 1;
           }
+          const current = anchors[low].getAttribute('data-pr-sec') || '';
           if (current !== last) {
             last = current;
             setActiveId(current);
@@ -299,11 +302,15 @@
           if (observer) observer.disconnect();
         };
       },
-      [doc, scrollRef, focusMode, focusedId],
+      [doc, scrollRef, focusMode, focusedId, collapsed],
     );
 
     function jump(sectionId) {
       const targetId = sectionId || '__root';
+      function markJump() {
+        setActiveId(targetId);
+        if (state.project && state.project.demo) PR.fx.emit('tour-outline', targetId);
+      }
       /* Round 2: in focus mode a TOC click switches the focused section instead
        * of scrolling the full document; exiting is done from the focus banner or
        * the toolbar toggle. */
@@ -311,14 +318,14 @@
         const hostActions = PR.actions || actions || {};
         if (typeof hostActions.setFocusSection === 'function') {
           hostActions.setFocusSection(targetId);
-          setActiveId(targetId);
+          markJump();
           return;
         }
       }
       const app = PR.appContext;
       if (app && typeof app.scrollToSection === 'function') {
         if (app.scrollToSection(targetId)) {
-          setActiveId(targetId);
+          markJump();
           return;
         }
       }
@@ -332,11 +339,11 @@
       const target = el.querySelector('[data-pr-sec="' + String(targetId).replace(/(["\\])/g, '\\$1') + '"]');
       if (!target) return;
       try {
-        target.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        target.scrollIntoView({ block: 'start', behavior: PR.motion.scroll() });
       } catch (error) {
         target.scrollIntoView();
       }
-      setActiveId(targetId);
+      markJump();
     }
 
     if (!doc) {
@@ -368,7 +375,7 @@
       diffTotal
         ? h(
             'div',
-            { className: 'pr-toc-diffsum', title: PR.t('toc.diffTotalHint') },
+            { className: 'pr-toc-diffsum', 'data-pr-hint': PR.t('toc.diffTotalHint') },
             h(PR.Icon, { name: 'compare', size: 13 }),
             h('span', null, PR.t('diff.summary', diffTotal)),
           )
@@ -410,7 +417,7 @@
               {
                 type: 'button',
                 className: 'pr-toc-focus-exit',
-                title: PR.t('toc.focusHint'),
+                'data-pr-hint': PR.t('toc.focusHint'),
                 onClick: function () {
                   const hostActions = PR.actions || actions || {};
                   if (typeof hostActions.toggleFocusMode === 'function') hostActions.toggleFocusMode(false);
@@ -441,6 +448,7 @@
           const section = entry.section;
           return h(TocRow, {
             key: section.id,
+            sectionId: section.id,
             depth: entry.depth,
             number: section.number || '',
             title: section.title || '',
@@ -466,7 +474,7 @@
               {
                 type: 'button',
                 className: 'pr-toc-warn',
-                title: warnings.join('\n'),
+                'data-pr-hint': warnings.join('\n'),
                 onClick: function () {
                   actions.toast(warnings[0], 'info');
                 },

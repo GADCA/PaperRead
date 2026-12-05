@@ -1,6 +1,6 @@
-# PaperRead 翻译 / AI 对话层设计说明（translate.js / settings.js / chat.js）
+# PaperThink 翻译 / AI 对话层设计说明（translate.js / settings.js / chat.js）
 
-本文记录 PaperRead 的 DeepSeek 翻译管线与 Round-2 右侧 AI 对话面板：提示词设计、术语表策略、缓存键、
+本文记录 PaperThink 的 DeepSeek 翻译管线与 Round-2 右侧 AI 对话面板：提示词设计、术语表策略、缓存键、
 失败策略、成本估算与已知限制。实现位于 `paperread-plugin/lib/host/translate.js`、
 `paperread-plugin/lib/host/settings.js` 与 `paperread-plugin/lib/host/chat.js`，离线测试位于
 `paperread-plugin/tools/test-translate.mjs` 与 `paperread-plugin/tools/test-chat.mjs`。
@@ -282,7 +282,7 @@ node paperread-plugin/tools/test-chat.mjs        # Round 2 AI 对话 host（24 �
 
 ### 10.2 提示词与上下文（`buildChatMessages()`）
 
-系统提示词固定为“PaperRead AI 阅读助手”：中文回答、公式用 `$...$/$$...$$`、只依据论文上下文、
+系统提示词固定为“PaperThink AI 阅读助手”：中文回答、公式用 `$...$/$$...$$`、只依据论文上下文、
 引用编号必须与上下文一致不得编造、解释选中片段时紧扣片段、上下文缺失要明说、回答简洁有条理。
 
 上下文块（追加在同一条 system 消息中）按可用性拼装，全部截断：

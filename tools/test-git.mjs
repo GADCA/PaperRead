@@ -104,7 +104,7 @@ async function main() {
   await fs.mkdir(projectDir, { recursive: true });
   await run(repo, ['init', '-b', 'main']);
   await run(repo, ['config', 'user.email', 'paperread@example.com']);
-  await run(repo, ['config', 'user.name', 'PaperRead Tester']);
+  await run(repo, ['config', 'user.name', 'PaperThink Tester']);
   await run(repo, ['config', 'commit.gpgsign', 'false']);
 
   await writeFile(mainPath, V1);
@@ -150,7 +150,7 @@ async function main() {
   check('gitLog newest sha looks like a sha', /^[0-9a-f]{40}$/.test(newest.sha), newest.sha);
   check('gitLog newest short sha', typeof newest.short === 'string' && newest.short.length >= 7, newest.short);
   check('gitLog date is ISO', /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(newest.date), newest.date);
-  equal('gitLog author', newest.author, 'PaperRead Tester');
+  equal('gitLog author', newest.author, 'PaperThink Tester');
   equal('gitLog oldest subject', oldest.subject, 'initial paper');
   equal('gitLog oldest isHead', oldest.isHead, false);
   equal('gitLog oldest sha', oldest.sha, firstSha);

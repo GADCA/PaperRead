@@ -1,5 +1,5 @@
 /*
- * PaperRead client core — loaded first (filename order).
+ * PaperThink client core — loaded first (filename order).
  *
  * Owns the shared `PR` infrastructure that every other client module relies on:
  *   PR.dict / PR.t / PR.setLang      minimal i18n engine (dictionary content: i18n.js)

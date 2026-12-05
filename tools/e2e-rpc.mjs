@@ -1,5 +1,5 @@
 /**
- * End-to-end RPC check for the installed PaperRead plugin.
+ * End-to-end RPC check for the installed PaperThink plugin.
  *
  * Drives the live Host over its own HTTP RPC surface (the same surface the Web
  * UI client half uses) against a throw-away LaTeX project, so it verifies the
@@ -15,7 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { detectPaperReadBase } from './lib/base.mjs';
+import { detectPaperThinkBase } from './lib/base.mjs';
 
 const args = process.argv.slice(2);
 const opt = (name, fallback = undefined) => {
@@ -238,8 +238,8 @@ async function pollJob(jobId, timeoutMs = 180_000) {
 }
 
 async function main() {
-  BASE = (BASE || (await detectPaperReadBase())).replace(/\/$/, '');
-  console.log(`PaperRead E2E — base ${BASE}`);
+  BASE = (BASE || (await detectPaperThinkBase())).replace(/\/$/, '');
+  console.log(`PaperThink E2E — base ${BASE}`);
   const project = prepareProject();
   const dir = project.dir;
   console.log(`project: ${dir}${project.temporary ? ' (temporary)' : ' (fixed)'}`);

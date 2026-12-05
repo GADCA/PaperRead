@@ -1,5 +1,5 @@
 /**
- * Offline real-React render harness for the PaperRead client bundle.
+ * Offline real-React render harness for the PaperThink client bundle.
  *
  * The interactive smoke harness (test-client-reader.mjs) uses a fake React, so it
  * cannot catch hook-order violations. This harness mounts the REAL React 18 app
@@ -154,6 +154,8 @@ function jsonResponse(data) {
 }
 
 const fetchCalls = [];
+let revisionFixture = null;
+let documentGate = null;
 async function mockFetch(url, init) {
   let body = {};
   try {
@@ -193,6 +195,7 @@ async function mockFetch(url, init) {
     case 'openProject':
       return jsonResponse({ root: fakeRoot, mainRelPath: 'main.tex', mainAbsPath: path.join(fakeRoot, 'main.tex'), texFiles: [{ rel: 'main.tex', abs: path.join(fakeRoot, 'main.tex'), size: 100, mtime: 0 }], git: { isRepo: false, root: null, branch: null, dirty: false }, warnings: [] });
     case 'loadDocument':
+      if (documentGate) await documentGate;
       return jsonResponse({ doc: body.params && body.params.mode === 'diff' ? diffDoc : fakeDoc, annotations: [] });
     case 'translateStart':
       return jsonResponse({ jobId: 'job-1', total: 0, cached: 0 });
@@ -205,7 +208,14 @@ async function mockFetch(url, init) {
     case 'renderMath':
       return jsonResponse({ items: (body.params && body.params.items ? body.params.items : []).map(() => ({ html: '<span class="katex">math</span>', ok: true })) });
     case 'listAnnotations':
-      return jsonResponse({ annotations: [] });
+      return jsonResponse({ annotations: revisionFixture ? [revisionFixture] : [] });
+    case 'saveAnnotation': {
+      const draft = body.params?.annotation;
+      if (!revisionFixture || draft?.id !== revisionFixture.id || draft.note) return jsonResponse({});
+      const { aiHistory, needsRevision, revisionRound, ...target } = revisionFixture;
+      revisionFixture = { ...target, note: '', status: 'replied', aiResponse: aiHistory.at(-1) };
+      return jsonResponse({ annotation: revisionFixture, revisionCancelled: true });
+    }
     case 'pollProjectUpdates':
       return jsonResponse({ annotationsMtime: 0, annotationsSize: 0, texMtime: 0 });
     case 'applyAnnotationPatch':
@@ -273,11 +283,11 @@ const sandbox = {
 const context = vm.createContext(sandbox);
 window.__PAPERREAD_MANUAL_MOUNT__ = true;
 vm.runInContext(source, context, { filename: 'paperread-client.js' });
-if (!window.PaperReadApp || typeof window.PaperReadApp.create !== 'function') {
-  console.error('FAIL: standalone client bundle did not expose window.PaperReadApp');
+if (!window.PaperThinkApp || typeof window.PaperThinkApp.create !== 'function') {
+  console.error('FAIL: standalone client bundle did not expose window.PaperThinkApp');
   process.exit(1);
 }
-const PR = window.PaperReadApp.create(React);
+const PR = window.PaperThinkApp.create(React);
 const App = PR.RootApp || PR.LayoutApp;
 if (!App) {
   console.error('FAIL: PR.RootApp was not registered');
@@ -309,13 +319,18 @@ async function main() {
   await flush();
   check('landing render: no hook-order error', hookErrorsNow().length === 0, hookErrorsNow().slice(0, 2));
   check('landing render: main panel mounted', container.innerHTML.length > 50, `html ${container.innerHTML.length} chars`);
-  const landingStatsCard = container.querySelector('.prfx-stats-card');
+  const statsButton = container.querySelector('.pr-landing-stats-btn');
+  check('主页默认只显示统计入口', !!statsButton && !container.querySelector('.prfx-stats-card'), 'stats closed');
+  if (statsButton) statsButton.click();
+  await flush(70);
+  const statsDialog = container.querySelector('.prfx-stats-dialog[role="dialog"]');
+  const landingStatsCard = statsDialog?.querySelector('.prfx-stats-card');
   const landingHeatmapCells = container.querySelectorAll('.prfx-hm-cell:not(.prfx-hm-empty)');
   const hourlySvg = container.querySelector('.prfx-hourly-svg');
   const hourlyCurvePath = container.querySelector('.prfx-hourly-stroke');
   check(
-    '主页下方展示「统计」卡片、24 小时平滑曲线图与 365 天使用活动热力图',
-    !!landingStatsCard && /统计/.test(landingStatsCard.textContent || '') && !!hourlySvg && !!hourlyCurvePath && /21:00–22:00/.test(landingStatsCard.textContent || '') && landingHeatmapCells.length === 365,
+    '统计弹窗保留 24 小时平滑曲线图与 365 天使用活动热力图',
+    statsDialog?.getAttribute('aria-label') === '统计' && !!hourlySvg && !!hourlyCurvePath && /21:00–22:00/.test(landingStatsCard?.textContent || '') && landingHeatmapCells.length === 365,
     `card=${!!landingStatsCard} curve=${!!hourlyCurvePath} cells=${landingHeatmapCells.length}`,
   );
   const lastCell = landingHeatmapCells[landingHeatmapCells.length - 1];
@@ -344,29 +359,39 @@ async function main() {
   );
   const landingCardEl = container.querySelector('.pr-landing-card');
   const greetingEl = container.querySelector('.pr-landing-greeting');
-  const embeddedStats = container.querySelector('.pr-landing-card .prfx-stats-card-embedded');
+  if (statsDialog) statsDialog.querySelector('.pr-modal-head button')?.click();
+  await flush(210);
   const recentCard = container.querySelector('.pr-recent-card');
   const landingText = landingCardEl ? landingCardEl.textContent || '' : '';
   check(
-    '封面精简改版：顶部仅保留图标+PaperRead、居中问候语、去掉四特色与 API 提示，统计融合进同一主卡片',
+    '统计关闭后焦点回到入口，首页继续显示问候语和最近项目',
     !!greetingEl &&
-      /今天我们一起写哪篇论文呢/.test(greetingEl.textContent || '') &&
-      !!embeddedStats &&
+      /Writing is thinking on paper\./.test(greetingEl.textContent || '') &&
+      !!statsButton && document.activeElement === statsButton && !container.querySelector('.prfx-stats-card') &&
       !!recentCard &&
       !/打开你的论文工程/.test(landingText) &&
       !container.querySelector('.pr-feature-grid') &&
       !/需要在「设置」中配置/.test(landingText),
-    `greeting=${!!greetingEl} embedded=${!!embeddedStats} recentCard=${!!recentCard}`,
+    `greeting=${!!greetingEl} recentCard=${!!recentCard}`,
   );
   const guideBtn = container.querySelector('.pr-guide-btn');
   if (guideBtn) guideBtn.click();
+  await flush(30);
+  const helpOptions = Array.from(container.querySelectorAll('#pr-help-options button'));
+  const tourOption = helpOptions.find((button) => /新手导览/.test(button.textContent || ''));
+  const manualOption = helpOptions.find((button) => /使用说明/.test(button.textContent || ''));
+  if (manualOption) manualOption.click();
   await flush(50);
   const guideModal = container.querySelector('.pr-guide-body');
-  const guideSecs = container.querySelectorAll('.pr-guide-sec');
+  const guideTopics = container.querySelectorAll('.pr-guide-nav [role="tab"]');
+  const guideWriting = container.querySelector('#pr-guide-tab-writing');
+  if (guideWriting) guideWriting.click();
+  await flush(30);
   check(
-    '亮暗切换旁提供「使用说明」按钮，点击展开完整 6 章功能说明弹窗',
-    !!guideBtn && !!guideModal && guideSecs.length === 6 && /单句 \/ 整段批注/.test(guideModal.textContent || ''),
-    `sections=${guideSecs.length}`,
+    '主页「帮助」提供新手导览，使用说明可在 8 个主题中选择论文写作',
+    !!guideBtn && !!tourOption && !!guideModal && guideTopics.length === 8 &&
+      guideWriting?.getAttribute('aria-selected') === 'true' && /打开蓝色批注并审批/.test(guideModal.textContent || ''),
+    `topics=${guideTopics.length}`,
   );
   const closeGuideBtn = Array.from(container.querySelectorAll('[role="dialog"] button')).find((b) => /关闭/.test(b.textContent || ''));
   if (closeGuideBtn) closeGuideBtn.click();
@@ -486,7 +511,7 @@ async function main() {
     sentenceToggle.click();
     await flush(90);
     const offCount = container.querySelectorAll('[data-sid]').length;
-    check('逐句对照 off: sentence spans removed', offCount === 0 && store.getSnapshot().prefs.showSentences === false, 'spans=' + offCount + ' pref=' + store.getSnapshot().prefs.showSentences);
+    check('逐句对照 off: continuous layout keeps sentence anchors', offCount > 0 && store.getSnapshot().prefs.showSentences === false, 'spans=' + offCount + ' pref=' + store.getSnapshot().prefs.showSentences);
     sentenceToggle.click();
     await flush(90);
     const onCount = container.querySelectorAll('[data-sid]').length;
@@ -577,12 +602,14 @@ async function main() {
   /* 2. Selection translate works inside the annotation editor bilingual preview */
   const modalSent = container.querySelector('.prfx-anno-bilingual .pr-sent[data-sid]');
   let modalDictTriggered = false;
+  let modalWord = '';
   if (modalSent) {
     let tnode = modalSent.firstChild;
     while (tnode && tnode.nodeType !== 3) tnode = tnode.firstChild;
     if (tnode && tnode.nodeValue) {
       const m = tnode.nodeValue.match(/[A-Za-z]{4,}/);
       if (m) {
+        modalWord = m[0];
         const idx = tnode.nodeValue.indexOf(m[0]);
         const beforeDict = fetchCalls.filter((c) => c.method === 'lookupWord').length;
         const r = document.createRange();
@@ -599,14 +626,23 @@ async function main() {
     }
   }
   check('标注界面内划词查词正常工作', modalDictTriggered, 'lookupWord triggered in modal');
-  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await flush(60);
-
+  check('标注预览只给选中的句子加线，正文不跟着标记',
+    !!modalSent?.classList.contains('pr-selected') &&
+    container.querySelectorAll('.prfx-anno-bilingual .pr-selected').length === 1 &&
+    !container.querySelector('.pr-doc .pr-selected, .pr-selected-block'),
+    'selection stays in the source preview');
   /* 3. AI chat opens alongside annotation editor without closing it */
   const aiBtn = Array.from(container.querySelectorAll('.prfx-anno-dialog-head-actions button')).find((b) => /AI 对话|AI Chat/.test(b.textContent || ''));
   if (aiBtn) aiBtn.click();
   await flush(80);
   check('标注界面内可同时使用右侧 AI 对话', !!container.querySelector('.prfx-anno-overlay-with-chat') && !!container.querySelector('.prfx-chat'), 'chat + editor open');
+  check('AI 对话引用弹窗中选中的原词',
+    !!modalWord && store.getSnapshot().selection?.text === modalWord && !container.querySelector('.pr-doc .pr-selected'),
+    'exact selected text without reader shading');
+  if (container.querySelector('.prfx-selpop')) {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush(60);
+  }
 
   /* 4. Type a note, click blank backdrop -> stashes to side tab + in-doc marker */
   const noteArea = container.querySelector('.prfx-anno-textarea-lg');
@@ -778,18 +814,42 @@ async function main() {
     `enHl=${!!(modEnS1 && modEnS1.classList.contains('pr-hl'))} zhHl=${!!(modZhS1 && modZhS1.classList.contains('pr-hl'))}`,
   );
   const clearNoteBtn = dialogEl ? dialogEl.querySelector('.prfx-anno-clear-note-btn') : null;
-  const clearNoteTip = clearNoteBtn && clearNoteBtn.parentElement ? clearNoteBtn.parentElement.querySelector('.prfx-tooltip') : null;
+  if (clearNoteBtn) clearNoteBtn.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }));
+  await flush(390);
+  const clearNoteTip = container.querySelector('.pr-hint-rich');
   if (clearNoteBtn) clearNoteBtn.click();
   await flush(40);
   check(
     '「问题 / 想法」右上角提供带悬停说明的垃圾桶清空图标，点击一键清空内容',
     !!clearNoteBtn &&
       !!clearNoteTip &&
+      !clearNoteBtn.hasAttribute('title') &&
       /清空内容/.test(clearNoteTip.textContent || '') &&
       textareas[0] &&
       textareas[0].value === '',
     `tip=${clearNoteTip ? clearNoteTip.textContent : 'missing'} val=${textareas[0] ? JSON.stringify(textareas[0].value) : 'missing'}`,
   );
+
+  if (modEnS1) {
+    const textNode = modEnS1.firstChild;
+    const range = document.createRange();
+    const from = textNode.nodeValue.indexOf('ensures');
+    if (from >= 0) {
+      range.setStart(textNode, from);
+      range.setEnd(textNode, from + 'ensures'.length);
+      window.getSelection().removeAllRanges();
+      window.getSelection().addRange(range);
+      modEnS1.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true, button: 0 }));
+      await flush(140);
+    }
+  }
+  check('AI 改稿中的句子独立高亮，原文与译文不被误标',
+    !!modEnS1?.classList.contains('pr-selected') && !modZhS1?.classList.contains('pr-selected') &&
+    store.getSnapshot().selection?.text === 'ensures' && !container.querySelector('.pr-doc .pr-selected, .pr-selected-block'));
+  if (container.querySelector('.prfx-selpop')) {
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await flush(60);
+  }
 
   // Toggle 修改对比 & 显示原文 tabs in Box 1
   const diffTab = Array.from(container.querySelectorAll('.prfx-view-tab')).find((b) => /修改对比/.test(b.textContent || ''));
@@ -816,6 +876,33 @@ async function main() {
   await flush(120);
   const applyAfter = fetchCalls.filter((c) => c.method === 'applyAnnotationPatch').length;
   check('点击 ✓ 审批按钮触发 applyAnnotationPatch 合入正文', applyAfter === applyBefore + 1, 'calls=' + applyAfter);
+
+  const revisionQuote = 'Adaptive controllers use task excitation to learn unknown parameters.';
+  const revisionProposal = 'Adaptive controllers use directed excitation to identify unknown parameters.';
+  revisionFixture = {
+    id: 'revision-to-cancel', blockId: 'p1', sentenceId: 'p1:0', file: 'main.tex', line: 10,
+    quote: revisionQuote, note: '请再补充激励条件。', status: 'open', needsRevision: true, revisionRound: 2,
+    aiHistory: [{ decision: 'modified', reply: '已细化表述。', originalLatex: revisionQuote, proposedLatex: revisionProposal }],
+  };
+  actions.setAnnotations([revisionFixture]);
+  await flush(60);
+  PR.annotations.openEditor('p1', revisionQuote, { annotationId: revisionFixture.id, fctx: PR.getFctx() });
+  await flush(60);
+  container.querySelector('.prfx-anno-clear-note-btn')?.click();
+  await flush(40);
+  const restoreButton = [...container.querySelectorAll('.prfx-anno-dialog button')]
+    .find((button) => button.textContent.trim() === '恢复上一版 AI 修改');
+  check('待重改的批注清空新意见后可恢复上一版', !!restoreButton, 'restore action');
+  restoreButton?.click();
+  await flush(110);
+  check(
+    '恢复后编辑器保持打开并显示原提案和合入入口',
+    !!container.querySelector('.prfx-anno-dialog .prfx-btn-approve') &&
+    container.querySelector('.prfx-anno-dialog .prfx-anno-en')?.textContent.includes(revisionProposal),
+    'previous AI text and approval',
+  );
+  revisionFixture = null;
+  PR.annotations.closeEditor();
 
   /* 9. Single-sentence open note = yellow text ONLY (no whole-paragraph yellow bg); paragraph note = yellow bg; Finalize & Clean */
   actions.setAnnotations([
@@ -859,7 +946,23 @@ async function main() {
   if (closeBlockedBtn) closeBlockedBtn.click();
   await flush(40);
 
-  // Now mark all annotations settled (1 paragraph-level + 1 sentence-level applied) — yellow paragraph + green sentence marks visible
+  const firstSentence = 'Adaptive controllers use task excitation to learn unknown parameters.';
+  const secondSentence = 'This paper proposes an active excitation scheme.';
+  actions.setAnnotations([
+    { id: 'mixed-para', blockId: 'p1', quote: firstSentence + ' ' + secondSentence, status: 'open', needsRevision: true },
+    { id: 'mixed-open', blockId: 'p1', sentenceId: 'p1:0', quote: firstSentence, status: 'open' },
+    { id: 'mixed-reply', blockId: 'p1', sentenceId: 'p1:1', quote: secondSentence, status: 'replied', aiResponse: { decision: 'modified' } },
+    { id: 'mixed-applied', blockId: 'p1', sentenceId: 'p1:0', status: 'applied', approval: { appliedProposed: firstSentence } },
+    { id: 'mixed-applied-2', blockId: 'p1', sentenceId: 'p1:1', status: 'applied', approval: { appliedProposed: secondSentence } },
+  ]);
+  await flush(60);
+  const mixedParagraph = container.querySelector('.pr-block[data-block-id="p1"][data-review-stage="followup"]');
+  const mixedCounts = Array.from(mixedParagraph?.querySelectorAll('.pr-gutter-mark') || [], (mark) => [mark.dataset.reviewStage, mark.textContent]);
+  check('段落颜色跟随段落批注，旁栏对同段的四种状态分别计数',
+    JSON.stringify(mixedCounts) === JSON.stringify([['open', '1'], ['followup', '1'], ['replied', '1'], ['applied', '2']]),
+    JSON.stringify(mixedCounts));
+
+  // An applied paragraph and sentence use the same merged status. The gutter counts both.
   actions.setAnnotations([
     {
       id: 'ann-done-para',
@@ -868,7 +971,7 @@ async function main() {
       quote: 'Adaptive controllers...',
       note: '整段批注已解决',
       status: 'applied',
-      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'a', appliedProposed: 'b' },
+      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'Previous paragraph.', appliedProposed: 'Adaptive controllers use task excitation to learn unknown parameters. This paper proposes an active excitation scheme.' },
     },
     {
       id: 'ann-done-1',
@@ -878,14 +981,15 @@ async function main() {
       quote: 'Adaptive controllers use task excitation to learn unknown parameters.',
       note: '已解决',
       status: 'applied',
-      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'a', appliedProposed: 'b' },
+      approval: { state: 'approved', appliedFile: 'main.tex', appliedOriginal: 'Previous first sentence.', appliedProposed: 'Adaptive controllers use task excitation to learn unknown parameters.' },
     },
   ]);
   await flush(60);
-  const hasYellowBefore = !!container.querySelector('[data-block-id="p1"].pr-annotated');
+  const greenParagraph = container.querySelector('[data-block-id="p1"].pr-annotated[data-review-stage="applied"]');
+  const mergedCount = greenParagraph?.querySelector('.pr-gutter-mark[data-review-stage="applied"] .pr-gutter-count')?.textContent;
   const hasGreenBefore = !!container.querySelector('[data-sid="p1:0"].pr-sent-ai-applied');
   const finalizeBtnReady = container.querySelector('.prfx-btn-finalize-ready');
-  check('全篇已定稿时工具栏高亮显示「✓ 定稿清痕」（此时整段批注可见黄底、单句可见绿标）', hasYellowBefore && hasGreenBefore && !!finalizeBtnReady, 'ready');
+  check('定稿前段落和单句均显示已合并状态，段落计数汇总两条', !!greenParagraph && hasGreenBefore && mergedCount === '2' && !!finalizeBtnReady, `merged=${mergedCount}`);
   if (finalizeBtnReady) finalizeBtnReady.click();
   await flush(60);
   const readyBox = container.querySelector('.prfx-finalize-box-ready');
@@ -894,12 +998,12 @@ async function main() {
   if (confirmFinalizeBtn) confirmFinalizeBtn.click();
   await flush(140);
   const finAfter = fetchCalls.filter((c) => c.method === 'finalizeAnnotations').length;
-  const hasYellowAfter = !!container.querySelector('[data-block-id="p1"].pr-annotated');
+  const hasParagraphAfter = !!container.querySelector('[data-block-id="p1"].pr-annotated');
   const hasGreenAfter = !!container.querySelector('[data-sid="p1:0"].pr-sent-ai-applied');
   check(
-    '确认定稿清痕后归档并恢复清爽页面（清除黄色段落底色与绿色句子标记）',
-    !!readyBox && finAfter === finBefore + 1 && !hasYellowAfter && !hasGreenAfter,
-    `calls=${finAfter} yellow=${hasYellowAfter} green=${hasGreenAfter}`,
+    '确认定稿清痕后归档并清除段落与单句标记',
+    !!readyBox && finAfter === finBefore + 1 && !hasParagraphAfter && !hasGreenAfter,
+    `calls=${finAfter} paragraph=${hasParagraphAfter} sentence=${hasGreenAfter}`,
   );
 
   /* 10. Direct manual tweak in brand-new 单句批注 (no AI reply yet) */
@@ -952,21 +1056,68 @@ async function main() {
   await flush(40);
   check('取消选中后底部字数统计条自动隐去', !container.querySelector('.prfx-wordcount'), 'hidden');
 
-  /* 12. Clean toolbar polish: single Finalize button, compact Copy AI Prompt icon+tooltip, no blank stats button, Home returns to landing+stats */
+  /* 12. Toolbar polish and Home navigation */
   const finalizeBtnsAll = Array.from(container.querySelectorAll('button')).filter((b) => /定稿清痕/.test(b.textContent || ''));
   const sidebarFinalize = container.querySelector('.pr-sidebar button.prfx-btn-finalize-ready');
-  const copyPromptTooltip = container.querySelector('.prfx-tipwrap .prfx-tooltip');
-  check('「复制 AI 审阅指令」已精简为带悬停提示弹窗的小图标', !!copyPromptTooltip && /复制 AI 审阅指令/.test(copyPromptTooltip.textContent || ''), 'compact icon+tooltip');
+  const copyPrompt = container.querySelector('button[data-pr-hint="复制 AI 审阅指令"]');
+  if (copyPrompt) copyPrompt.dispatchEvent(new window.MouseEvent('pointerover', { bubbles: true }));
+  await flush(390);
+  const copyPromptTooltip = container.querySelector('.pr-hint-rich');
+  check('复制 AI 审阅指令使用统一说明浮层，含标题与说明', !!copyPromptTooltip &&
+    /复制 AI 审阅指令/.test(copyPromptTooltip.querySelector('.pr-hint-label')?.textContent || '') &&
+    /外部 AI/.test(copyPromptTooltip.querySelector('.pr-hint-detail')?.textContent || '') &&
+    !copyPrompt.hasAttribute('title'), 'shared rich tooltip');
   check('左侧目录栏不再重复显示「定稿清痕」', !sidebarFinalize && finalizeBtnsAll.length <= 1, `count=${finalizeBtnsAll.length}`);
   check('右上角不再有无图标的空白统计按钮', !container.querySelector('.prfx-stats-pill'), 'removed');
 
-  const homeBtn = Array.from(container.querySelectorAll('.pr-toolbar button')).find((b) => /主页/.test(b.textContent || ''));
-  check('左上角提供「主页」返回按钮', !!homeBtn, homeBtn ? homeBtn.textContent : 'missing');
+  const homeBtn = container.querySelector('.pr-toolbar-home');
+  check('左上角的 PaperThink 图标与名称可返回主页',
+    homeBtn?.getAttribute('aria-label') === '主页' && !!homeBtn.querySelector('.pr-app-icon') && homeBtn.textContent.trim() === 'PaperThink',
+    homeBtn ? homeBtn.textContent : 'missing');
   if (homeBtn) homeBtn.click();
   await flush(80);
-  check('点击左上角「主页」回到主目录并展示统计卡片', !!container.querySelector('.pr-landing') && !!container.querySelector('.prfx-stats-card'), 'home+stats');
-  actions.openPath(fakeRoot);
-  await flush(120);
+  check('点击左上角「主页」返回封面，统计保持收起', !!container.querySelector('.pr-landing-stats-btn') && !container.querySelector('.prfx-stats-card'), 'home+stats entry');
+  check('封面保留主标题并隐藏引文署名',
+    container.querySelector('.pr-landing-greeting')?.textContent === 'Writing is thinking on paper.' &&
+    !container.querySelector('.pr-landing-quote-credit'));
+
+  const coverScene = container.querySelector('.pr-cover-scenery');
+  const coverScript = container.querySelector('.pr-landing-greeting .pr-landing-greeting-script');
+  const type = { left: 260, top: 322, width: 700, height: 122 };
+  coverScene.getBoundingClientRect = () => ({ left: 10, top: 12, width: 1200, height: 610 });
+  coverScript.getBoundingClientRect = () => type;
+  window.dispatchEvent(new window.Event('resize'));
+  await flush(40);
+  const sceneStyle = container.querySelector('.pr-landing').style;
+  const projectionsFollowRays = ['sun', 'moon'].every((light) => {
+    const matrix = sceneStyle.getPropertyValue('--pr-cover-' + light + '-projection');
+    if (!matrix.startsWith('matrix3d(')) return false;
+    const [, , , , shiftX, shiftY, , perspective] = matrix.slice(9, -1).split(',').map(Number);
+    const lightX = 10 + parseFloat(sceneStyle.getPropertyValue('--pr-cover-' + light + '-x'));
+    const lightY = 12 + parseFloat(sceneStyle.getPropertyValue('--pr-cover-' + light + '-y'));
+    const x = type.width * .6;
+    const y = -type.height * .5;
+    const w = 1 + perspective * y;
+    const dx = (x + shiftX * y) / w - x;
+    const dy = shiftY * y / w - y;
+    const rayX = type.left + x - lightX;
+    const rayY = type.top + type.height + y - lightY;
+    return Math.abs(rayX * dy - rayY * dx) < 1e-7 && rayX * dx + rayY * dy > 0 && dy > -y;
+  });
+  check('封面日月投影分别沿各自可见光源的射线落到文字下方', projectionsFollowRays);
+
+  let releaseDocument;
+  documentGate = new Promise((resolve) => { releaseDocument = resolve; });
+  const opening = actions.openPath(fakeRoot);
+  await flush(80);
+  check('解析首个文档期间封面继续显示加载状态',
+    !!container.querySelector('.pr-app-screen-home .pr-landing-pick:disabled') &&
+    !container.querySelector('.pr-app-screen-project'));
+  releaseDocument();
+  documentGate = null;
+  await opening;
+  await flush(80);
+  check('再次打开工程进入项目页面', !!container.querySelector('.pr-app-screen-project .pr-toolbar-home'));
 
   /* 13. Content-aware re-anchoring when a newly inserted paragraph shifts downstream blockId/sentenceId */
   actions.setAnnotations([
@@ -1008,6 +1159,32 @@ async function main() {
     !wrongP1Green && rightP2Green && !wrongP2Purple && rightP11Purple,
     `wrongP1Green=${wrongP1Green} rightP2Green=${rightP2Green} wrongP2Purple=${wrongP2Purple} rightP11Purple=${rightP11Purple}`,
   );
+  actions.setAnnotations([
+    {
+      id: 'retired-same-slot', blockId: 'p1', sentenceId: 'p1:0', file: 'main.tex', line: 10,
+      quote: 'Adaptive feedback law omitted after earlier revision.', note: 'Previously rejected', status: 'rejected',
+      aiResponse: { decision: 'declined', reply: 'Removed through an adjacent patch.' },
+      aiHistory: [{ decision: 'declined', reply: 'Earlier review.' }],
+    },
+    {
+      id: 'applied-two-sentences', blockId: 'p1', sentenceId: 'p1:0', file: 'main.tex', line: 10,
+      quote: 'A single sentence before editing.', note: 'Split the statement', status: 'applied',
+      approval: { state: 'approved', appliedFile: 'main.tex', appliedProposed: 'Adaptive controllers use task excitation to learn unknown parameters. This paper proposes an active excitation scheme.' },
+    },
+  ]);
+  await flush(60);
+  const splitSids = Array.from(container.querySelectorAll('[data-ai-ann-id="applied-two-sentences"].pr-sent-ai-applied')).map((node) => node.dataset.sid);
+  check('已删除句子的旧批注留在历史，替换范围内的两句均带已合入标记',
+    !container.querySelector('[data-ai-ann-id="retired-same-slot"]') && splitSids.join(',') === 'p1:0,p1:1', splitSids.join(','));
+
+  const duplicate = makeDoc();
+  const duplicated = duplicate.sections[0].blocks[0].sentences[0].text;
+  duplicate.sections[0].children[0].blocks[0] = { ...duplicate.sections[0].blocks[0], id: 'p2', file: 'sections/other.tex' };
+  const [fileMatched] = PR.reanchorAnnotations(duplicate, [{
+    id: 'other-file-note', blockId: 'p1', sentenceId: 'p1:0', file: 'sections/other.tex', quote: duplicated, status: 'open',
+  }]);
+  const [uncertain] = PR.reanchorAnnotations(duplicate, [{ id: 'no-file-note', blockId: 'p1', sentenceId: 'p1:0', quote: duplicated, status: 'open' }]);
+  check('重复句子按源文件匹配，缺少证据时保留未定位状态', fileMatched.sentenceId === 'p2:0' && uncertain.anchorState === 'unresolved');
   actions.setAnnotations([]);
   await flush(40);
 

@@ -1,5 +1,5 @@
 /**
- * AST audit for React hook-order violations in the PaperRead client sources.
+ * AST audit for React hook-order violations in the PaperThink client sources.
  *
  * Flags hook calls that are reachable after a top-level early return, or that
  * sit inside a conditional/loop/try block of a component function — the two

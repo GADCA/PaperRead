@@ -1,0 +1,9 @@
+Feedback corrects the motor speed using the measured tracking error. A proportional controller provides a simple starting point.
+
+For a normalized first-order motor, $\dot{y}=-y+u$, where $y$ is the motor speed and $u$ is the command. We use the feedback rule
+\begin{equation}\label{eq:controller}
+u(t)=k\bigl(r(t)-y(t)\bigr),\qquad k>0,
+\end{equation}
+where $r$ is the speed reference. The rule in Eq.~\eqref{eq:controller} is a standard proportional feedback design~\cite{astrom2008}.
+
+The response settles quickly.

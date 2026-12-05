@@ -1,11 +1,9 @@
 /**
- * PaperRead feature — foreground-only writing/reviewing time statistics +
+ * PaperThink feature — foreground-only writing/reviewing time statistics +
  * minimalist 52-week blue activity heatmap (modeled on the user's clean stats card).
  *
- * - Exposes `PR.StatsCard` for direct display on the Landing Home Page.
- * - Registers `PR.features.stats` (order 95):
- *     toolbarRight(fctx)  compact "今日 Xm" pill button to view stats inside a paper
- *     overlays(fctx)      strict foreground-only UsageTracker + StatsModal
+ * - The Home page opens a separate statistics dialog via `PR.stats.open`.
+ * - The stats overlay also mounts the foreground usage tracker.
  */
 (function () {
   'use strict';
@@ -14,14 +12,20 @@
   PR.features = PR.features || {};
 
   var FLUSH_INTERVAL_SECONDS = 30;
+  var MAX_HEARTBEAT_SECONDS = 300;
   var IDLE_LIMIT_MS = 5 * 60 * 1000; /* 5 min without interaction pauses counting */
   var SPLIT_SCREEN_GRACE_MS = 2 * 60 * 1000; /* allow split-screen reading while visible & recently active */
 
   var state = {
     data: null,
-    loaded: false,
-    pendingSeconds: 0,
+    readError: false,
+    fetchPromise: null,
+    writeRevision: 0,
+    pendingUsage: new Map(),
+    sendingUsage: [],
+    flushPromise: null,
     modalOpen: false,
+    modalTrigger: null,
   };
 
   function emitStats() {
@@ -38,63 +42,104 @@
 
   function fetchStats() {
     if (!PR.api || typeof PR.api.call !== 'function') return Promise.resolve(null);
-    return PR.api
-      .call('getUsageStats', {})
+    if (state.fetchPromise) return state.fetchPromise;
+    let revision;
+    state.readError = false;
+    state.fetchPromise = Promise.resolve(state.flushPromise)
+      .then(function () {
+        revision = state.writeRevision;
+        return PR.api.call('getUsageStats', {});
+      })
       .then(function (data) {
-        if (data && typeof data === 'object') {
-          state.data = data;
-          state.loaded = true;
-          emitStats();
-        }
+        if (!data?.today) throw new Error('Missing usage statistics');
+        if (revision === state.writeRevision) state.data = data;
         return data;
       })
       .catch(function () {
-        state.loaded = true;
+        state.readError = true;
         return null;
+      })
+      .finally(function () {
+        state.fetchPromise = null;
+        emitStats();
       });
+    emitStats();
+    return state.fetchPromise;
   }
 
-  function flushPending(projectRoot, useKeepalive) {
-    var delta = state.pendingSeconds;
-    if (!delta || delta <= 0) return Promise.resolve(null);
-    state.pendingSeconds = 0;
-    var payload = { seconds: delta, hour: new Date().getHours(), projectRoot: projectRoot || '' };
+  function addPendingUsage(bucket) {
+    const key = JSON.stringify([bucket.dateKey, bucket.hour, bucket.projectRoot]);
+    const previous = state.pendingUsage.get(key);
+    state.pendingUsage.set(key, { ...bucket, seconds: (previous?.seconds || 0) + bucket.seconds });
+  }
+
+  function pendingUsageSeconds() {
+    return Array.from(state.pendingUsage.values()).reduce((total, bucket) => total + bucket.seconds, 0);
+  }
+
+  function flushPending(useKeepalive) {
+    if (!state.pendingUsage.size || !PR.api || typeof PR.api.call !== 'function') return Promise.resolve(null);
+    if (!useKeepalive && state.flushPromise) return state.flushPromise;
+    const batch = Array.from(state.pendingUsage.values());
+    state.pendingUsage.clear();
+    const timeBuckets = [];
+    for (const bucket of batch) {
+      for (let left = bucket.seconds; left > 0; left -= MAX_HEARTBEAT_SECONDS) {
+        timeBuckets.push({ ...bucket, seconds: Math.min(left, MAX_HEARTBEAT_SECONDS) });
+      }
+    }
+    const payload = { timeBuckets };
     if (useKeepalive && typeof fetch === 'function') {
       try {
         var headers = { 'content-type': 'application/json' };
         if (typeof window !== 'undefined' && window.__PAPERREAD_TOKEN__) {
           headers['x-paperread-token'] = window.__PAPERREAD_TOKEN__;
         }
-        fetch('/paperread/rpc', {
+        return fetch('/paperread/rpc', {
           method: 'POST',
           headers: headers,
           keepalive: true,
           body: JSON.stringify({ method: 'recordUsage', params: payload }),
-        }).catch(function () {});
-        return Promise.resolve(null);
+        }).then(function (response) {
+          if (!response.ok) batch.forEach(addPendingUsage);
+          return null;
+        }).catch(function () {
+          batch.forEach(addPendingUsage);
+          return null;
+        });
       } catch (error) {
         /* fall through */
       }
     }
-    if (!PR.api || typeof PR.api.call !== 'function') return Promise.resolve(null);
-    return PR.api
+    if (state.flushPromise) {
+      batch.forEach(addPendingUsage);
+      return state.flushPromise;
+    }
+    state.sendingUsage = batch;
+    state.writeRevision += 1;
+    state.flushPromise = PR.api
       .call('recordUsage', payload, { timeout: 6000 })
       .then(function (data) {
-        if (data && typeof data === 'object') {
+        if (data?.today) {
           state.data = data;
-          state.loaded = true;
-          emitStats();
+          state.readError = false;
         }
         return data;
       })
       .catch(function () {
-        /* restore unsent seconds on transient failure */
-        state.pendingSeconds += delta;
+        batch.forEach(addPendingUsage);
         return null;
+      })
+      .finally(function () {
+        state.sendingUsage = [];
+        state.flushPromise = null;
+        emitStats();
       });
+    return state.flushPromise;
   }
 
-  function openStatsModal() {
+  function openStatsModal(trigger) {
+    state.modalTrigger = trigger || null;
     state.modalOpen = true;
     emitStats();
     fetchStats();
@@ -103,27 +148,21 @@
   function closeStatsModal() {
     state.modalOpen = false;
     emitStats();
+    if (state.modalTrigger?.isConnected) state.modalTrigger.focus();
+    state.modalTrigger = null;
   }
 
   PR.stats = {
     open: openStatsModal,
     close: closeStatsModal,
     refresh: fetchStats,
+    useProjectUsage,
+    ProjectTime,
   };
 
   /* ------------------------------------------------------------------ */
   /* duration formatting & heatmap grid helpers                          */
   /* ------------------------------------------------------------------ */
-
-  function formatCompactDuration(totalSeconds) {
-    var sec = Math.max(0, Math.round(Number(totalSeconds) || 0));
-    if (sec <= 0) return '';
-    var hours = Math.floor(sec / 3600);
-    var mins = Math.floor((sec % 3600) / 60);
-    if (hours > 0) return hours + 'h ' + mins + 'm';
-    if (mins > 0) return mins + 'm';
-    return '<1m';
-  }
 
   function formatTooltipDuration(totalSeconds) {
     var sec = Math.max(0, Math.round(Number(totalSeconds) || 0));
@@ -137,6 +176,56 @@
       return mins + ' ' + PR.tf('fx.statsMin');
     }
     return sec + ' ' + PR.tf('fx.statsSec');
+  }
+
+  function useProjectUsage() {
+    fx.useSignal('usage-stats');
+    const totals = new Map();
+    const today = localDateKey();
+    const date = new Date(today + 'T12:00:00');
+    date.setDate(date.getDate() - 6);
+    const weekStart = localDateKey(date);
+    function add(root, seconds, todaySeconds, weekSeconds) {
+      if (!root) return;
+      const key = PR.projectPathKey(root);
+      const row = totals.get(key) || { seconds: 0, todaySeconds: 0, weekSeconds: 0 };
+      row.seconds += seconds;
+      row.todaySeconds += todaySeconds;
+      row.weekSeconds += weekSeconds;
+      totals.set(key, row);
+    }
+    for (const [root, saved] of Object.entries(state.data?.projects || {})) {
+      add(root, saved.seconds, saved.todaySeconds, saved.weekSeconds);
+    }
+    for (const bucket of [...state.sendingUsage, ...state.pendingUsage.values()]) {
+      add(bucket.projectRoot, bucket.seconds, bucket.dateKey === today ? bucket.seconds : 0,
+        bucket.dateKey >= weekStart && bucket.dateKey <= today ? bucket.seconds : 0);
+    }
+    return totals;
+  }
+
+  function ProjectTime({ usage }) {
+    const seconds = usage?.seconds || 0;
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor(seconds % 3600 / 60);
+    const available = Boolean(state.data?.projects || usage);
+    const compact = !available ? '—' : hours >= 100 ? hours + 'h' :
+      hours ? hours + 'h' + (minutes ? String(minutes).padStart(2, '0') : '') :
+        minutes ? minutes + 'm' : seconds ? '<1m' : '0m';
+    const heading = PR.tf('fx.statsProjectTotal', { time: available ? formatTooltipDuration(seconds) : '—' });
+    const detail = available ? PR.tf('fx.statsProjectBreakdown', {
+      today: formatTooltipDuration(usage?.todaySeconds),
+      week: formatTooltipDuration(usage?.weekSeconds),
+    }) : PR.tf(state.readError ? 'fx.statsProjectUnavailable' : 'fx.statsProjectLoading');
+    return h('span', {
+      className: 'pr-recent-time',
+      role: 'group',
+      tabIndex: 0,
+      'aria-label': heading + ' · ' + detail,
+      'data-pr-hint': heading,
+      'data-pr-hint-detail': detail,
+      onClick: (event) => event.stopPropagation(),
+    }, h(PR.Icon, { name: 'clock', size: 14 }), h('span', { className: 'pr-recent-time-value' }, compact));
   }
 
   function heatmapLevel(seconds) {
@@ -203,64 +292,51 @@
     return { cells: cells, monthMarkers: monthMarkers, totalCols: totalCols };
   }
 
-  function cloneHoursWithPending(rawHours, pending, curHour) {
-    var out = [];
-    for (var i = 0; i < 24; i++) {
-      var v = Array.isArray(rawHours) ? Number(rawHours[i]) || 0 : 0;
-      out.push(v > 0 ? v : 0);
+  function mergeLivePeriod(base, buckets, savedDays) {
+    const result = {
+      seconds: base?.seconds || 0,
+      annotationsCreated: base?.annotationsCreated || 0,
+      patchesApplied: base?.patchesApplied || 0,
+      activeDays: base?.activeDays || 0,
+      hourly: Array.from({ length: 24 }, (_, hour) => Math.max(0, Number(base?.hourly?.[hour]) || 0)),
+    };
+    const newlyActive = new Set();
+    for (const bucket of buckets) {
+      result.seconds += bucket.seconds;
+      result.hourly[bucket.hour] += bucket.seconds;
+      if (!savedDays[bucket.dateKey]) newlyActive.add(bucket.dateKey);
     }
-    if (pending > 0 && curHour >= 0 && curHour < 24) {
-      out[curHour] += pending;
-    }
-    return out;
+    result.activeDays += newlyActive.size;
+    return result;
   }
 
   function mergeLiveSummary() {
-    var base = state.data || {};
-    var pending = state.pendingSeconds || 0;
-    var curHour = new Date().getHours();
-    var todayKey = base.todayKey || localDateKey(new Date());
-    var baseToday = base.today || { seconds: 0, annotationsCreated: 0, patchesApplied: 0, manualEdits: 0, hourly: [] };
-    var baseMonth = base.month || { seconds: 0, annotationsCreated: 0, patchesApplied: 0, manualEdits: 0, activeDays: 0, hourly: [] };
-    var baseAll = base.all || { seconds: 0, annotationsCreated: 0, patchesApplied: 0, manualEdits: 0, activeDays: 0, hourly: [] };
-    var baseAct = base.activity || { activeDays: 0, currentStreak: 0, longestStreak: 0, days: {} };
-
-    var todayHadActivity =
-      baseToday.seconds > 0 || baseToday.annotationsCreated > 0 || baseToday.patchesApplied > 0 || baseToday.manualEdits > 0;
-    var todayNowActive = todayHadActivity || pending > 0;
-    var extraDay = !todayHadActivity && todayNowActive ? 1 : 0;
+    const base = state.data || {};
+    const todayKey = base.todayKey || localDateKey();
+    const todayDate = new Date(todayKey + 'T12:00:00');
+    const buckets = [...state.sendingUsage, ...state.pendingUsage.values()];
+    const todayBuckets = buckets.filter(bucket => bucket.dateKey === todayKey);
+    const pending = todayBuckets.reduce((total, bucket) => total + bucket.seconds, 0);
+    const baseAct = base.activity || {};
+    const savedDays = baseAct.days || {};
+    const extraDay = !savedDays[todayKey] && pending > 0 ? 1 : 0;
+    const inRecentDays = (startKey, days) => {
+      const start = startKey || localDateKey(new Date(todayDate.getFullYear(), todayDate.getMonth(), todayDate.getDate() - days + 1));
+      return buckets.filter(bucket => bucket.dateKey >= start && bucket.dateKey <= todayKey);
+    };
 
     return {
       todayKey: todayKey,
       pending: pending,
-      today: {
-        seconds: (baseToday.seconds || 0) + pending,
-        annotationsCreated: baseToday.annotationsCreated || 0,
-        patchesApplied: baseToday.patchesApplied || 0,
-        manualEdits: baseToday.manualEdits || 0,
-        hourly: cloneHoursWithPending(baseToday.hourly, pending, curHour),
-      },
-      month: {
-        seconds: (baseMonth.seconds || 0) + pending,
-        annotationsCreated: baseMonth.annotationsCreated || 0,
-        patchesApplied: baseMonth.patchesApplied || 0,
-        manualEdits: baseMonth.manualEdits || 0,
-        activeDays: (baseMonth.activeDays || 0) + extraDay,
-        hourly: cloneHoursWithPending(baseMonth.hourly, pending, curHour),
-      },
-      all: {
-        seconds: (baseAll.seconds || 0) + pending,
-        annotationsCreated: baseAll.annotationsCreated || 0,
-        patchesApplied: baseAll.patchesApplied || 0,
-        manualEdits: baseAll.manualEdits || 0,
-        activeDays: (baseAll.activeDays || 0) + extraDay,
-        hourly: cloneHoursWithPending(baseAll.hourly, pending, curHour),
-      },
+      today: mergeLivePeriod(base.today, todayBuckets, savedDays),
+      week: mergeLivePeriod(base.week, inRecentDays(base.week?.startKey, 7), savedDays),
+      month: mergeLivePeriod(base.month, inRecentDays(base.month?.startKey, 30), savedDays),
+      all: mergeLivePeriod(base.all, buckets, savedDays),
       activity: {
         activeDays: (baseAct.activeDays || 0) + extraDay,
         currentStreak: (baseAct.currentStreak || 0) + extraDay,
         longestStreak: Math.max(baseAct.longestStreak || 0, (baseAct.currentStreak || 0) + extraDay),
-        days: baseAct.days || {},
+        days: savedDays,
       },
     };
   }
@@ -346,26 +422,36 @@
     var hoverPair = React.useState(-1);
     var hoverHour = hoverPair[0];
     var setHoverHour = hoverPair[1];
+    var hourlyTitle = PR.tf(props.period === 'today' ? 'fx.statsHourlyTitle' : 'fx.statsHourlyTotalTitle');
+    React.useEffect(function () { setHoverHour(-1); }, [props.period]);
 
     var maxSec = 0;
+    var allocated = 0;
     var peakHour = -1;
     for (var i = 0; i < 24; i++) {
       var val = Number(hourly[i]) || 0;
+      allocated += val;
       if (val > maxSec) {
         maxSec = val;
         peakHour = i;
       }
     }
+    var unallocated = Math.max(0, (props.seconds || 0) - allocated);
 
     var W = 680;
-    var H = 112;
-    var padL = 14;
+    var H = 132;
+    var padL = 58;
     var padR = 14;
     var padT = 14;
-    var baseY = 88;
+    var baseY = 106;
     var plotW = W - padL - padR;
     var plotH = baseY - padT;
-    var denom = maxSec > 0 ? maxSec : 1;
+    var unit = maxSec >= 3600 ? 3600 : maxSec >= 60 || !maxSec ? 60 : 1;
+    var unitLabel = PR.tf(unit === 3600 ? 'fx.statsHour' : unit === 60 ? 'fx.statsMin' : 'fx.statsSec');
+    var half = Math.max(1, maxSec / (2 * unit));
+    var magnitude = Math.pow(10, Math.floor(Math.log10(half)));
+    var step = magnitude * [1, 2, 3, 5, 10].find(function (candidate) { return candidate >= half / magnitude; });
+    var denom = 2 * step * unit;
 
     var points = [];
     for (var hr = 0; hr < 24; hr++) {
@@ -412,7 +498,7 @@
       h(
         'div',
         { className: 'prfx-hourly-head' },
-        h('span', null, PR.tf('fx.statsHourlyTitle')),
+        h('span', null, hourlyTitle),
         rightMeta,
       ),
       h(
@@ -425,7 +511,7 @@
             viewBox: '0 0 ' + W + ' ' + H,
             preserveAspectRatio: 'none',
             role: 'img',
-            'aria-label': PR.tf('fx.statsHourlyTitle'),
+            'aria-label': hourlyTitle,
           },
           h(
             'defs',
@@ -437,10 +523,17 @@
               h('stop', { offset: '100%', stopColor: '#2f6feb', stopOpacity: '0.01' }),
             ),
           ),
-          h('line', { className: 'prfx-hourly-gridline', x1: padL, y1: Math.round((padT + baseY) / 2), x2: W - padR, y2: Math.round((padT + baseY) / 2) }),
+          [0, 1, 2].map(function (tick) {
+            var y = baseY - tick * plotH / 2;
+            return h('g', { key: 'yt-' + tick },
+              tick > 0 ? h('line', { className: 'prfx-hourly-gridline', x1: padL, y1: y, x2: W - padR, y2: y }) : null,
+              h('text', { className: 'prfx-hourly-xlabel', x: padL - 9, y: y + 3, textAnchor: 'end' },
+                tick === 0 ? '0' : tick * step + ' ' + unitLabel),
+            );
+          }),
           h('line', { className: 'prfx-hourly-axis', x1: padL, y1: baseY, x2: W - padR, y2: baseY }),
-          maxSec > 0 ? h('path', { d: paths.area, fill: 'url(#prfxHourlyGrad)' }) : null,
-          h('path', { className: 'prfx-hourly-stroke', d: paths.line }),
+          h('path', { className: 'prfx-hourly-area', d: paths.area, style: { d: 'path("' + paths.area + '")' }, fill: 'url(#prfxHourlyGrad)' }),
+          h('path', { className: 'prfx-hourly-stroke', d: paths.line, style: { d: 'path("' + paths.line + '")' } }),
           hoverPt
             ? h('line', {
                 className: 'prfx-hourly-crosshair',
@@ -457,7 +550,11 @@
                 hoverHour >= 0
                   ? h('circle', { className: 'prfx-hourly-dot-halo', cx: activePt.x.toFixed(1), cy: activePt.y.toFixed(1), r: 8 })
                   : null,
-                h('circle', { className: 'prfx-hourly-dot', cx: activePt.x.toFixed(1), cy: activePt.y.toFixed(1), r: hoverHour >= 0 ? 4.5 : 4 }),
+                h('circle', {
+                  className: fx.cls('prfx-hourly-dot', hoverHour < 0 ? 'prfx-hourly-peak-dot' : ''),
+                  cx: activePt.x.toFixed(1), cy: activePt.y.toFixed(1), r: hoverHour >= 0 ? 4.5 : 4,
+                  style: { cx: activePt.x.toFixed(1) + 'px', cy: activePt.y.toFixed(1) + 'px' },
+                }),
               )
             : null,
           xTicks.map(function (hrIdx) {
@@ -470,14 +567,15 @@
             );
           }),
           points.map(function (pt) {
-            var hx = Math.max(0, pt.x - stepW / 2);
+            var hx = Math.max(padL, pt.x - stepW / 2);
+            var right = Math.min(W - padR, pt.x + stepW / 2);
             return h('rect', {
               key: 'hit-' + pt.hour,
               className: 'prfx-hourly-hit',
               'data-hour': String(pt.hour),
               x: hx.toFixed(1),
               y: 0,
-              width: stepW.toFixed(1),
+              width: (right - hx).toFixed(1),
               height: baseY,
               onMouseEnter: function () {
                 setHoverHour(pt.hour);
@@ -504,7 +602,7 @@
                   'span',
                   { className: 'prfx-stats-pop-left' },
                   h('span', { className: fx.cls('prfx-stats-pop-dot', hoverSec <= 0 ? 'prfx-stats-pop-dot-muted' : '') }),
-                  h('span', null, PR.tf('fx.statsPopHourlyDuration')),
+                  h('span', null, PR.tf(props.period === 'today' ? 'fx.statsPopHourlyDuration' : 'fx.statsPopHourlyTotal')),
                 ),
                 h(
                   'span',
@@ -515,11 +613,14 @@
             )
           : null,
       ),
+      unallocated > 0
+        ? h('div', { className: 'prfx-hourly-missing' }, PR.tf('fx.statsHourlyMissing', { time: formatTooltipDuration(unallocated) }))
+        : null,
     );
   }
 
   /* ------------------------------------------------------------------ */
-  /* minimalist StatsCard (used on Landing Home Page & in StatsModal)    */
+  /* statistics dialog                                                  */
   /* ------------------------------------------------------------------ */
 
   function renderBigDuration(totalSeconds) {
@@ -561,30 +662,32 @@
     );
   }
 
-  PR.StatsCard = function StatsCard(props) {
-    var inModal = !!(props && props.inModal);
-    var embedded = !!(props && props.embedded);
-    fx.useSignal('usage-stats');
-    var tabPair = React.useState('today'); /* 'today' | 'month' | 'all' */
+  const STAT_RANGES = [
+    ['today', 'fx.statsTabToday', 'fx.statsTodayLabel'],
+    ['week', 'fx.statsTabWeek', 'fx.statsWeekLabel'],
+    ['month', 'fx.statsTabMonth', 'fx.statsMonthLabel'],
+    ['all', 'fx.statsTabAll', 'fx.statsAllLabel'],
+  ];
+
+  function StatsSummary() {
+    var tabPair = React.useState('today');
     var tab = tabPair[0];
     var setTab = tabPair[1];
     var hoverDayPair = React.useState(null); /* { cell, x, y } */
     var hoverDay = hoverDayPair[0];
     var setHoverDay = hoverDayPair[1];
     var heatmapStageRef = React.useRef(null);
+    var heatmapScrollRef = React.useRef(null);
 
-    React.useEffect(function () {
-      fetchStats();
+    React.useLayoutEffect(function () {
+      const scroller = heatmapScrollRef.current;
+      if (scroller) scroller.scrollLeft = scroller.scrollWidth;
     }, []);
 
     var summary = mergeLiveSummary();
-    var metric = tab === 'today' ? summary.today : tab === 'month' ? summary.month : summary.all;
-    var heroLabel =
-      tab === 'today'
-        ? PR.tf('fx.statsTodayLabel')
-        : tab === 'month'
-          ? PR.tf('fx.statsMonthLabel')
-          : PR.tf('fx.statsAllLabel');
+    var metric = summary[tab];
+    var selectedIndex = STAT_RANGES.findIndex(entry => entry[0] === tab);
+    var heroLabel = PR.tf(STAT_RANGES[selectedIndex][2]);
     var subLine =
       tab === 'today'
         ? PR.tf('fx.statsSubToday', { patches: metric.patchesApplied, notes: metric.annotationsCreated })
@@ -598,36 +701,42 @@
     var gridWidthPx = heatmap.totalCols * 13 - 3;
 
     return h(
-      'section',
-      {
-        className: fx.cls('prfx-stats-card', inModal ? 'prfx-stats-card-modal' : '', embedded ? 'prfx-stats-card-embedded' : ''),
-        'aria-label': PR.tf('fx.statsTitle'),
-      },
+      'div',
+      { className: 'prfx-stats-card' },
       h(
         'div',
         { className: 'prfx-stats-head' },
-        h('h2', { className: 'prfx-stats-title' }, PR.tf('fx.statsTitle')),
         h(
           'div',
-          { className: 'prfx-stats-seg', role: 'tablist' },
-          [
-            ['today', PR.tf('fx.statsTabToday')],
-            ['month', PR.tf('fx.statsTabMonth')],
-            ['all', PR.tf('fx.statsTabAll')],
-          ].map(function (entry) {
+          { className: 'prfx-stats-labelrow' },
+          h('span', null, heroLabel),
+          h(
+            'span',
+            { className: 'prfx-stats-info', tabIndex: 0, 'aria-label': PR.tf('fx.statsRuleTitle'),
+              'data-pr-hint': PR.tf('fx.statsRuleTitle'), 'data-pr-hint-detail': PR.tf('fx.statsRuleTip'),
+            },
+            'i',
+          ),
+        ),
+        h(
+          'div',
+          { className: 'prfx-stats-seg', role: 'group', 'aria-label': PR.tf('fx.statsTitle'),
+            style: { '--pr-stats-seg-position': selectedIndex } },
+          h('span', { className: 'prfx-stats-seg-slider', 'aria-hidden': 'true' },
+            h('span', { key: tab, className: 'prfx-stats-seg-pill' })),
+          STAT_RANGES.map(function (entry) {
             return h(
               'button',
               {
                 key: entry[0],
                 type: 'button',
-                role: 'tab',
-                'aria-selected': tab === entry[0] ? 'true' : 'false',
+                'aria-pressed': tab === entry[0],
                 className: fx.cls('prfx-stats-seg-btn', tab === entry[0] ? 'prfx-stats-seg-on' : ''),
                 onClick: function () {
                   setTab(entry[0]);
                 },
               },
-              entry[1],
+              PR.tf(entry[1]),
             );
           }),
         ),
@@ -635,20 +744,10 @@
       h(
         'div',
         { className: 'prfx-stats-hero' },
-        h(
-          'div',
-          { className: 'prfx-stats-labelrow' },
-          h('span', null, heroLabel),
-          h(
-            'span',
-            { className: 'prfx-tipwrap' },
-            h('i', { className: 'prfx-stats-info', 'aria-label': PR.tf('fx.statsRuleTip') }, 'i'),
-            h('span', { className: 'prfx-tooltip', role: 'tooltip' }, h('span', null, PR.tf('fx.statsRuleTip'))),
-          ),
-        ),
-        renderBigDuration(metric.seconds),
-        h('div', { className: 'prfx-stats-sub' }, subLine),
-        h(HourlyCurveChart, { hourly: metric.hourly }),
+        h('div', { key: tab, className: 'prfx-stats-period-data' },
+          renderBigDuration(metric.seconds),
+          h('div', { className: 'prfx-stats-sub' }, subLine)),
+        h(HourlyCurveChart, { hourly: metric.hourly, seconds: metric.seconds, period: tab }),
       ),
       h('div', { className: 'prfx-stats-divider' }),
       h(
@@ -675,7 +774,7 @@
           },
           h(
             'div',
-            { className: 'prfx-heatmap-wrap' },
+            { className: 'prfx-heatmap-wrap', ref: heatmapScrollRef, tabIndex: 0, role: 'region', 'aria-label': PR.tf('fx.statsActivityTitle') },
             h(
               'div',
               { className: 'prfx-heatmap-inner', style: { width: gridWidthPx + 'px' } },
@@ -776,16 +875,53 @@
         ),
       ),
     );
-  };
+  }
+
+  function StatsModal() {
+    fx.useSignal('usage-stats');
+    const contentRef = React.useRef(null);
+    const open = state.modalOpen;
+
+    React.useLayoutEffect(function () {
+      if (open) contentRef.current?.closest('[role="dialog"]')?.querySelector('.pr-modal-head button')?.focus();
+    }, [open]);
+
+    function keepFocusInDialog(event) {
+      if (event.key !== 'Tab') return;
+      const controls = event.currentTarget.querySelectorAll('button:not(:disabled), [tabindex="0"]');
+      const first = controls[0];
+      const last = controls[controls.length - 1];
+      const edge = event.shiftKey ? first : last;
+      if (event.target !== edge) return;
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus();
+    }
+
+    return h(PR.Modal, {
+      open,
+      width: 780,
+      className: 'prfx-stats-dialog',
+      title: PR.tf('fx.statsTitle'),
+      onClose: closeStatsModal,
+      onKeyDown: keepFocusInDialog,
+    }, h('div', { ref: contentRef }, state.data ? h(StatsSummary) : h(
+      'div', { className: 'prfx-stats-loading', role: 'status' },
+      PR.tf(state.readError ? 'fx.statsLoadError' : 'fx.statsLoading'),
+      state.readError ? fx.ui.button({ size: 'sm', onClick: fetchStats }, PR.tf('fx.retry')) : null,
+    )));
+  }
 
   /* ------------------------------------------------------------------ */
-  /* foreground-only live tracker + toolbar pill + modal                 */
+  /* foreground-only live tracker                                       */
   /* ------------------------------------------------------------------ */
 
   function UsageTracker(props) {
     var fctx = props.fctx;
     var projectRoot = fx.projectRoot(fctx);
-    var rootRef = fx.useLatest(projectRoot);
+    var project = fx.project(fctx);
+    var demoRef = fx.useLatest(!!(project && project.demo));
+    var rootRef = React.useRef(projectRoot);
+    if (!demoRef.current) rootRef.current = projectRoot;
     var lastActivityRef = React.useRef(Date.now());
     var tickCountRef = React.useRef(0);
 
@@ -808,13 +944,14 @@
       function onVisibilityChange() {
         if (document.visibilityState === 'visible') {
           markActive();
+          fetchStats();
         } else {
-          flushPending(rootRef.current, true);
+          flushPending(true);
         }
       }
 
       function onPageHide() {
-        flushPending(rootRef.current, true);
+        flushPending(true);
       }
 
       var activityEvents = ['mousemove', 'mousedown', 'keydown', 'wheel', 'scroll', 'touchstart'];
@@ -826,12 +963,22 @@
       window.addEventListener('pagehide', onPageHide);
       window.addEventListener('beforeunload', onPageHide);
 
+      let previousDay = localDateKey();
+      let previousHour = new Date().getHours();
       var interval = window.setInterval(function () {
-        if (!isForegroundVisible()) return;
-        state.pendingSeconds += 1;
+        const tickTime = new Date(Date.now() - 500);
+        const dateKey = localDateKey(tickTime);
+        const hour = tickTime.getHours();
+        const dayChanged = dateKey !== previousDay;
+        const hourChanged = dayChanged || hour !== previousHour;
+        previousDay = dateKey;
+        previousHour = hour;
+        if (dayChanged) fetchStats();
+        if (demoRef.current || !isForegroundVisible()) return;
+        addPendingUsage({ dateKey, hour, projectRoot: rootRef.current || '', seconds: 1 });
         tickCountRef.current += 1;
-        if (state.pendingSeconds >= FLUSH_INTERVAL_SECONDS) {
-          flushPending(rootRef.current, false);
+        if (hourChanged || pendingUsageSeconds() >= FLUSH_INTERVAL_SECONDS) {
+          flushPending(false);
         } else if (state.modalOpen || !rootRef.current || tickCountRef.current % 5 === 0) {
           emitStats();
         }
@@ -846,7 +993,7 @@
         document.removeEventListener('visibilitychange', onVisibilityChange);
         window.removeEventListener('pagehide', onPageHide);
         window.removeEventListener('beforeunload', onPageHide);
-        flushPending(rootRef.current, true);
+        flushPending(true);
       };
     }, []);
 
@@ -859,7 +1006,10 @@
     overlays: function (fctx) {
       return fx.guard(
         'stats.overlays',
-        h(UsageTracker, { fctx: fctx, key: 'prfx-usage-tracker' }),
+        h(React.Fragment, null,
+          h(UsageTracker, { fctx: fctx }),
+          h(StatsModal),
+        ),
       );
     },
   });

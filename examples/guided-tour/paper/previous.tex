@@ -1,0 +1,35 @@
+\documentclass{article}
+\usepackage{amsmath}
+\title{A Short Study of Feedback for Motor Speed}
+\author{PaperThink Sample Project}
+\begin{document}
+\maketitle
+\begin{abstract}
+We use a first-order motor model to show how proportional feedback changes the speed response.
+\end{abstract}
+
+\section{Feedback design}\label{sec:feedback}
+\input{sections/feedback-previous}
+
+\section{Step response}\label{sec:response}
+For the unit step in Table~\ref{tab:summary}, increasing the gain can reduce the steady-state error. The larger gain gives a better response.
+
+\begin{table}[ht]
+\centering
+\caption{Response of the example motor model.}\label{tab:summary}
+\begin{tabular}{lcc}
+\hline
+Gain & Final speed & Time constant (s) \\
+\hline
+2 & 0.67 & 0.33 \\
+4 & 0.80 & 0.20 \\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Discussion}
+This example omits actuator saturation and measurement noise.
+
+\bibliographystyle{plain}
+\bibliography{references}
+\end{document}

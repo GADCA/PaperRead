@@ -1,5 +1,5 @@
 /**
- * PaperRead feature — 划词翻译 (minimal popup) + 单词词典 + 常驻选中高亮.
+ * PaperThink feature — 划词翻译 (minimal popup) + 单词词典 + 常驻选中高亮.
  *
  * Registers PR.features.selection (order 0). Its overlays render the shared feature <style>,
  * toast host and the floating selection popup.
@@ -150,6 +150,8 @@
     if (!anchor || !focus) return null;
     if (isEditableNode(anchor) || isEditableNode(focus)) return null;
     if (!fx.dom.isInReader(anchor) || !fx.dom.isInReader(focus)) return null;
+    const surface = closestAttrNode(anchor, 'data-pr-selection-scope');
+    if (surface !== closestAttrNode(focus, 'data-pr-selection-scope')) return null;
 
     var range = null;
     var rect = null;
@@ -175,6 +177,7 @@
       range: range,
       anchorNode: anchor,
       focusNode: focus,
+      surface: surface,
     };
   }
 
@@ -300,13 +303,13 @@
       ia = ib;
       ib = swap;
     }
-    var seen = {};
+    var seen = new Set();
     var targets = [];
     var total = 0;
     for (var i = ia; i <= ib && i < spans.length; i++) {
       var sid = spans[i].getAttribute && spans[i].getAttribute('data-sid');
-      if (!sid || seen[sid]) continue;
-      seen[sid] = true;
+      if (!sid || seen.has(sid)) continue;
+      seen.add(sid);
       total += 1;
       if (targets.length >= MAX_SENTENCES) continue;
       var target = resolveSpan(spans[i], doc);
@@ -322,7 +325,7 @@
     );
     var selectionText = normalizeForCompare(info.text);
     var partial = !!targetText && selectionText.indexOf(targetText) < 0;
-    return { targets: targets, total: total, truncated: total > MAX_SENTENCES, partial: partial };
+    return { targets: targets, sentenceKeys: Array.from(seen), total: total, truncated: total > MAX_SENTENCES, partial: partial };
   }
 
   /**
@@ -376,29 +379,37 @@
   };
 
   function buildSelectionState(info, mapping, exactText) {
+    if (info.surface) {
+      const sentenceKeys = Array.from(info.surface.querySelectorAll('[data-pr-quote-key]'))
+        .filter((span) => info.range.intersectsNode(span))
+        .map((span) => span.dataset.prQuoteKey);
+      return {
+        blockId: info.blockId,
+        scope: info.surface.dataset.prSelectionScope,
+        sentenceKeys: sentenceKeys,
+        text: clampText(info.text, MAX_SELECTION_CONTEXT),
+        quote: clampText(info.text, MAX_SELECTION_CONTEXT),
+      };
+    }
     if (mapping && mapping.targets.length) {
       var first = mapping.targets[0];
-      var sentenceKeys = [];
-      for (var i = 0; i < mapping.targets.length; i++) {
-        if (mapping.targets[i].sid) sentenceKeys.push(mapping.targets[i].sid);
-      }
       var readable = mapping.targets
         .map(function (target) {
           return target.readableText || normalizeSelectionText(target.sentence.text);
         })
         .join(' ');
-      var preferred = exactText ? normalizeSelectionText(info.text) : readable || info.text;
+      var preferred = exactText || mapping.truncated ? info.text : readable || info.text;
       return {
         blockId: first.blockId,
         sectionId: first.sectionId || '',
-        sentenceKeys: sentenceKeys,
+        sentenceKeys: mapping.sentenceKeys,
         text: clampText(preferred, MAX_SELECTION_CONTEXT),
-        quote: clampText(exactText ? info.text : info.text, MAX_SELECTION_CONTEXT),
+        quote: clampText(info.text, MAX_SELECTION_CONTEXT),
         sectionPath: Array.isArray(first.sectionPath) ? first.sectionPath.slice() : [],
         line: first.line || 0,
       };
     }
-    /* unmapped (e.g. front-matter text): keep a block-level highlight when possible */
+    /* Unmapped passages can still be quoted without a sentence underline. */
     if (info.blockId) {
       return {
         blockId: info.blockId,
@@ -422,6 +433,12 @@
     }
     return selected;
   }
+
+  fx.readContextSelection = function (fctx, within) {
+    const info = readSelection();
+    if (!info || (within && !within.contains(info.range.commonAncestorContainer))) return null;
+    return buildSelectionState(info, mapSelection(info, fx.doc(fctx)), true);
+  };
 
   function clearAppSelection(fctx) {
     if (fctx && fx.has(fctx, 'clearSelection')) fx.act(fctx, 'clearSelection');
@@ -879,7 +896,7 @@
         {
           type: 'button',
           className: 'prfx-selpop-close',
-          title: PR.tf('fx.close'),
+          'data-pr-hint': PR.tf('fx.close'),
           'aria-label': PR.tf('fx.close'),
           onClick: function () {
             setPopup(null);
